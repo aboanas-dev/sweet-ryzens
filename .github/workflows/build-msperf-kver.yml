@@ -1,0 +1,689 @@
+name: build-msperf-kver
+
+on:
+  workflow_dispatch:
+    inputs:
+      variant:
+        description: "MIUI/HyperOS = MIUI, AOSP port = AOSP"
+        type: choice
+        options:
+          - MIUI
+          - AOSP
+        default: MIUI
+      target:
+        description: "both = stock + battery, stock = untouched only, battery = tuned only"
+        type: choice
+        options:
+          - both
+          - stock
+          - battery
+        default: both
+
+permissions:
+  contents: read
+
+jobs:
+  stock:
+    name: stock (tree untouched)
+    if: inputs.target != 'battery'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet
+          sudo rm -rf /usr/local/lib/android
+          sudo rm -rf /opt/ghc
+          sudo rm -rf /opt/hostedtoolcache/CodeQL
+          sudo rm -rf /usr/local/share/boost
+          sudo rm -rf /usr/share/swift
+          sudo rm -rf /usr/local/.ghcup
+          sudo apt-get clean
+          df -h /
+
+      - name: Install dependencies
+        run: |
+          sudo apt update -y
+          sudo apt install -y bc cpio flex bison git python-is-python3 tar aria2 perl wget curl lz4 libssl-dev libxml2
+
+      - name: Clone toolchains
+        run: |
+          set -e
+          mkdir -p clang
+          cd clang
+          curl -L --fail --retry 3 -o clang.tar.zst https://github.com/Neutron-Toolchains/clang-build-catalogue/releases/download/10032024/neutron-clang-10032024.tar.zst
+          tar --use-compress-program=unzstd -xvf clang.tar.zst
+          cd ..
+          git clone https://github.com/greenforce-project/gcc-arm64 -b main --depth=1 gcc64
+          git clone https://github.com/greenforce-project/gcc-arm -b main --depth=1 gcc32
+          echo "CLANG_PATH=$(pwd)/clang" >> $GITHUB_ENV
+          echo "GCC64_PATH=$(pwd)/gcc64" >> $GITHUB_ENV
+          echo "GCC32_PATH=$(pwd)/gcc32" >> $GITHUB_ENV
+
+      - name: Panel dimensions
+        run: |
+          F=arch/arm64/boot/dts/qcom/dsi-panel-k6-38-0c-0a-fhd-dsc-video.dtsi
+          if [ "${{ inputs.variant }}" = "MIUI" ]; then
+            sed -i 's/qcom,mdss-pan-physical-width-dimension = <69>;$/qcom,mdss-pan-physical-width-dimension = <695>;/' $F
+            sed -i 's/qcom,mdss-pan-physical-height-dimension = <154>;$/qcom,mdss-pan-physical-height-dimension = <1546>;/' $F
+          else
+            sed -i 's/qcom,mdss-pan-physical-width-dimension = <695>;$/qcom,mdss-pan-physical-width-dimension = <69>;/' $F
+            sed -i 's/qcom,mdss-pan-physical-height-dimension = <1546>;$/qcom,mdss-pan-physical-height-dimension = <154>;/' $F
+          fi
+          grep -n "physical-.*-dimension" $F | head
+
+      - name: Apply NoMount
+        run: |
+          curl -LSs "https://raw.githubusercontent.com/maxsteeel/nomount/refs/heads/dev/kernel/setup.sh" | bash -s master
+
+      - name: Crown his spoofed manager package
+        run: |
+          set -e
+          F=drivers/kernelsu/manager/throne_tracker.c
+          if grep -q 'sqtxnt.xhdydg.fgzsgq' "$F"; then
+            echo "package already present in the manager list"
+          else
+            sed -i 's@#define is_spoof2_apk(tgt) extra_manager_apk(tgt, "dpdluu.kbofsg.hxpdvd") // BakaSU Spoof@&\n#define is_spoof3_apk(tgt) extra_manager_apk(tgt, "sqtxnt.xhdydg.fgzsgq") // KSUN Spoof (his manager)@' "$F"
+            sed -i 's@is_spoof2_apk(tgt))@is_spoof2_apk(tgt) || is_spoof3_apk(tgt))@' "$F"
+            sed -i 's@is_ksun_apk(np->package) || is_spoof1_apk(np->package)@is_ksun_apk(np->package) || is_spoof1_apk(np->package) || is_spoof3_apk(np->package)@' "$F"
+          fi
+          echo "--- manager list now:"
+          grep -n 'sqtxnt.xhdydg.fgzsgq' "$F"
+          grep -c 'is_spoof3_apk' "$F"
+          grep -E "KSU_VERSION :=|KSU_KSUN_OFFSET|KSU_KSUN_TAG" drivers/kernelsu/Makefile
+          grep -c "KSU_SUSFS" drivers/kernelsu/Kconfig
+
+      - name: Hook KSU supercall into reboot syscall
+        run: |
+          python3 - <<'PYEOF'
+          import io, sys
+
+          p = "kernel/reboot.c"
+          with io.open(p, encoding="utf-8", errors="surrogateescape") as f:
+              s = f.read()
+
+          func = "SYSCALL_DEFINE4(reboot, int, magic1, int, magic2, unsigned int, cmd,"
+          decl = "#ifdef CONFIG_KSU\nextern int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd, void __user **arg);\n#endif\n\n"
+          call = "#ifdef CONFIG_KSU\n\tksu_handle_sys_reboot(magic1, magic2, cmd, &arg);\n#endif\n"
+          anchor = "\tint ret = 0;\n"
+
+          i = s.find(func)
+          if i < 0:
+              sys.exit("MISSING reboot syscall definition")
+          s = s[:i] + decl + s[i:]
+
+          i = s.find(func)
+          j = s.find(anchor, i)
+          if j < 0:
+              sys.exit("MISSING int ret = 0 inside reboot syscall")
+          k = j + len(anchor)
+          s = s[:k] + call + s[k:]
+
+          with io.open(p, "w", encoding="utf-8", errors="surrogateescape") as f:
+              f.write(s)
+          print("reboot.c patched")
+          PYEOF
+          grep -n "ksu_handle_sys_reboot" kernel/reboot.c
+
+      - name: Build kernel
+        timeout-minutes: 60
+        run: |
+          set -e
+          export ARCH=arm64
+          export PATH="$CLANG_PATH/bin:$GCC64_PATH/bin:$GCC32_PATH/bin:$PATH"
+          export KBUILD_BUILD_USER=slipz
+          export KBUILD_BUILD_HOST=SIX
+          export KBUILD_COMPILER_STRING="$CLANG_PATH/bin/clang"
+          make O=out vendor/sweet_defconfig
+          make -j$(nproc --all) O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 \
+            CC=clang \
+            CLANG_TRIPLE=aarch64-linux-gnu- \
+            CROSS_COMPILE=$GCC64_PATH/bin/aarch64-elf- \
+            CROSS_COMPILE_ARM32=$GCC32_PATH/bin/arm-eabi-
+          ls -l out/arch/arm64/boot/Image.gz out/arch/arm64/boot/dtb.img out/arch/arm64/boot/dtbo.img
+          cp out/.config out/sweet_defconfig.txt
+
+      - name: Package AnyKernel3 zip
+        run: |
+          set -e
+          STAMP=$(date +%d%m%Y-%H%M)
+          git clone --depth=1 https://github.com/slipzryzens/anykernel3 -b main AnyKernel3
+          cp out/arch/arm64/boot/Image.gz AnyKernel3/Image.gz
+          cp out/arch/arm64/boot/dtbo.img AnyKernel3/dtbo.img
+          cp out/arch/arm64/boot/dtb.img AnyKernel3/dtb.img
+          cd AnyKernel3
+          printf 'XneverXOS\nkernel by Abo Youssef\n' > banner
+          sed -i 's/^kernel\.string=.*/kernel.string=XneverXOS - kernel by Abo Youssef/' anykernel.sh
+          cat banner
+          grep -n '^kernel\.string' anykernel.sh
+          zip -r "XneverXOS-${{ inputs.variant }}-STOCK-${STAMP}.zip" *
+
+      - name: Upload kernel
+        uses: actions/upload-artifact@v4
+        with:
+          name: XneverXOS-stock-${{ inputs.variant }}
+          path: |
+            AnyKernel3/*.zip
+            out/sweet_defconfig.txt
+          retention-days: 30
+
+  battery:
+    name: msperf-kver (battery build, frequency control off, reported release 5.10.198)
+    if: inputs.target != 'stock'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet
+          sudo rm -rf /usr/local/lib/android
+          sudo rm -rf /opt/ghc
+          sudo rm -rf /opt/hostedtoolcache/CodeQL
+          sudo rm -rf /usr/local/share/boost
+          sudo rm -rf /usr/share/swift
+          sudo rm -rf /usr/local/.ghcup
+          sudo apt-get clean
+          df -h /
+
+      - name: Install dependencies
+        run: |
+          sudo apt update -y
+          sudo apt install -y bc cpio flex bison git python-is-python3 tar aria2 perl wget curl lz4 libssl-dev libxml2
+
+      - name: Clone toolchains
+        run: |
+          set -e
+          mkdir -p clang
+          cd clang
+          curl -L --fail --retry 3 -o clang.tar.zst https://github.com/Neutron-Toolchains/clang-build-catalogue/releases/download/10032024/neutron-clang-10032024.tar.zst
+          tar --use-compress-program=unzstd -xvf clang.tar.zst
+          cd ..
+          git clone https://github.com/greenforce-project/gcc-arm64 -b main --depth=1 gcc64
+          git clone https://github.com/greenforce-project/gcc-arm -b main --depth=1 gcc32
+          echo "CLANG_PATH=$(pwd)/clang" >> $GITHUB_ENV
+          echo "GCC64_PATH=$(pwd)/gcc64" >> $GITHUB_ENV
+          echo "GCC32_PATH=$(pwd)/gcc32" >> $GITHUB_ENV
+
+      - name: Panel dimensions
+        run: |
+          F=arch/arm64/boot/dts/qcom/dsi-panel-k6-38-0c-0a-fhd-dsc-video.dtsi
+          if [ "${{ inputs.variant }}" = "MIUI" ]; then
+            sed -i 's/qcom,mdss-pan-physical-width-dimension = <69>;$/qcom,mdss-pan-physical-width-dimension = <695>;/' $F
+            sed -i 's/qcom,mdss-pan-physical-height-dimension = <154>;$/qcom,mdss-pan-physical-height-dimension = <1546>;/' $F
+          else
+            sed -i 's/qcom,mdss-pan-physical-width-dimension = <695>;$/qcom,mdss-pan-physical-width-dimension = <69>;/' $F
+            sed -i 's/qcom,mdss-pan-physical-height-dimension = <1546>;$/qcom,mdss-pan-physical-height-dimension = <154>;/' $F
+          fi
+          grep -n "physical-.*-dimension" $F | head
+
+      - name: Apply NoMount
+        run: |
+          curl -LSs "https://raw.githubusercontent.com/maxsteeel/nomount/refs/heads/dev/kernel/setup.sh" | bash -s master
+
+      - name: Crown his spoofed manager package
+        run: |
+          set -e
+          F=drivers/kernelsu/manager/throne_tracker.c
+          if grep -q 'sqtxnt.xhdydg.fgzsgq' "$F"; then
+            echo "package already present in the manager list"
+          else
+            sed -i 's@#define is_spoof2_apk(tgt) extra_manager_apk(tgt, "dpdluu.kbofsg.hxpdvd") // BakaSU Spoof@&\n#define is_spoof3_apk(tgt) extra_manager_apk(tgt, "sqtxnt.xhdydg.fgzsgq") // KSUN Spoof (his manager)@' "$F"
+            sed -i 's@is_spoof2_apk(tgt))@is_spoof2_apk(tgt) || is_spoof3_apk(tgt))@' "$F"
+            sed -i 's@is_ksun_apk(np->package) || is_spoof1_apk(np->package)@is_ksun_apk(np->package) || is_spoof1_apk(np->package) || is_spoof3_apk(np->package)@' "$F"
+          fi
+          echo "--- manager list now:"
+          grep -n 'sqtxnt.xhdydg.fgzsgq' "$F"
+          grep -c 'is_spoof3_apk' "$F"
+          grep -E "KSU_VERSION :=|KSU_KSUN_OFFSET|KSU_KSUN_TAG" drivers/kernelsu/Makefile
+          grep -c "KSU_SUSFS" drivers/kernelsu/Kconfig
+
+      - name: Hook KSU supercall into reboot syscall
+        run: |
+          python3 - <<'PYEOF'
+          import io, sys
+
+          p = "kernel/reboot.c"
+          with io.open(p, encoding="utf-8", errors="surrogateescape") as f:
+              s = f.read()
+
+          func = "SYSCALL_DEFINE4(reboot, int, magic1, int, magic2, unsigned int, cmd,"
+          decl = "#ifdef CONFIG_KSU\nextern int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd, void __user **arg);\n#endif\n\n"
+          call = "#ifdef CONFIG_KSU\n\tksu_handle_sys_reboot(magic1, magic2, cmd, &arg);\n#endif\n"
+          anchor = "\tint ret = 0;\n"
+
+          i = s.find(func)
+          if i < 0:
+              sys.exit("MISSING reboot syscall definition")
+          s = s[:i] + decl + s[i:]
+
+          i = s.find(func)
+          j = s.find(anchor, i)
+          if j < 0:
+              sys.exit("MISSING int ret = 0 inside reboot syscall")
+          k = j + len(anchor)
+          s = s[:k] + call + s[k:]
+
+          with io.open(p, "w", encoding="utf-8", errors="surrogateescape") as f:
+              f.write(s)
+          print("reboot.c patched")
+          PYEOF
+          grep -n "ksu_handle_sys_reboot" kernel/reboot.c
+
+      - name: Tune defconfig
+        run: |
+          set -e
+          D=arch/arm64/configs/vendor/sweet_defconfig
+          sed -i 's/^# CONFIG_KSU_SUSFS is not set/CONFIG_KSU_SUSFS=y/; s/^CONFIG_KSU_SUSFS=.*/CONFIG_KSU_SUSFS=y/' $D
+          sed -i 's/^CONFIG_INPUT_BOOST_DURATION_MS=.*/CONFIG_INPUT_BOOST_DURATION_MS=60/' $D
+          sed -i 's/^CONFIG_WAKE_BOOST_DURATION_MS=.*/CONFIG_WAKE_BOOST_DURATION_MS=400/' $D
+          sed -i 's/^CONFIG_DEVFREQ_WAKE_BOOST_DURATION_MS=.*/CONFIG_DEVFREQ_WAKE_BOOST_DURATION_MS=400/' $D
+          sed -i 's/^CONFIG_LOCALVERSION=.*/CONFIG_LOCALVERSION="-XneverXOS"/' $D
+          sed -i 's/^CONFIG_KSU_NOPRINTK=y/# CONFIG_KSU_NOPRINTK is not set/' $D
+          G=arch/arm64/boot/dts/qcom/sdmmagpie-gpu.dtsi
+          grep -nE '^CONFIG_(LOCALVERSION|KSU_SUSFS|INPUT_BOOST_DURATION_MS|INPUT_BOOST_FREQ_PERF|MAX_BOOST_FREQ_PERF|WAKE_BOOST_DURATION_MS|DEVFREQ_BOOST|DEVFREQ_INPUT_BOOST_DURATION_MS|DEVFREQ_WAKE_BOOST_DURATION_MS)=' $D
+          sed -i 's/^CONFIG_MSM_PERFORMANCE=y/# CONFIG_MSM_PERFORMANCE is not set/' $D
+          grep -q '^# CONFIG_MSM_PERFORMANCE is not set' $D || { echo "MSM_PERFORMANCE disable did not apply"; exit 1; }
+          grep -n 'MSM_PERFORMANCE' $D
+          # Reported kernel release spoof: userspace strings only.
+          # init/version.c feeds the utsname release (uname, /proc/version, /proc/sys/kernel/osrelease)
+          # and the dmesg banner. UTS_RELEASE in generated/utsrelease.h is NOT touched, so
+          # LINUX_VERSION_CODE and the module vermagic stay exactly as they were.
+          python3 - <<'PYEOF'
+          import io, re, sys
+          SPOOF = "5.10.198-XneverXOS"
+          p = "init/version.c"
+          s = io.open(p, encoding="utf-8").read()
+          if SPOOF in s:
+              print("already spoofed")
+          else:
+              s2 = re.sub(r'\.release(\s*)=\s*UTS_RELEASE,', lambda m: '.release%s= "%s",' % (m.group(1), SPOOF), s, count=1)
+              if s2 == s:
+                  sys.exit("MISSING utsname release line in init/version.c")
+              s3 = s2.replace('"Linux version " UTS_RELEASE " ("', '"Linux version " "%s" " ("' % SPOOF, 1)
+              if s3 == s2:
+
+on:
+  workflow_dispatch:
+    inputs:
+      variant:
+        description: "MIUI/HyperOS = MIUI, AOSP port = AOSP"
+        type: choice
+        options:
+          - MIUI
+          - AOSP
+        default: MIUI
+      target:
+        description: "both = stock + battery, stock = untouched only, battery = tuned only"
+        type: choice
+        options:
+          - both
+          - stock
+          - battery
+        default: both
+
+permissions:
+  contents: read
+
+jobs:
+  stock:
+    name: stock (tree untouched)
+    if: inputs.target != 'battery'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet
+          sudo rm -rf /usr/local/lib/android
+          sudo rm -rf /opt/ghc
+          sudo rm -rf /opt/hostedtoolcache/CodeQL
+          sudo rm -rf /usr/local/share/boost
+          sudo rm -rf /usr/share/swift
+          sudo rm -rf /usr/local/.ghcup
+          sudo apt-get clean
+          df -h /
+
+      - name: Install dependencies
+        run: |
+          sudo apt update -y
+          sudo apt install -y bc cpio flex bison git python-is-python3 tar aria2 perl wget curl lz4 libssl-dev libxml2
+
+      - name: Clone toolchains
+        run: |
+          set -e
+          mkdir -p clang
+          cd clang
+          curl -L --fail --retry 3 -o clang.tar.zst https://github.com/Neutron-Toolchains/clang-build-catalogue/releases/download/10032024/neutron-clang-10032024.tar.zst
+          tar --use-compress-program=unzstd -xvf clang.tar.zst
+          cd ..
+          git clone https://github.com/greenforce-project/gcc-arm64 -b main --depth=1 gcc64
+          git clone https://github.com/greenforce-project/gcc-arm -b main --depth=1 gcc32
+          echo "CLANG_PATH=$(pwd)/clang" >> $GITHUB_ENV
+          echo "GCC64_PATH=$(pwd)/gcc64" >> $GITHUB_ENV
+          echo "GCC32_PATH=$(pwd)/gcc32" >> $GITHUB_ENV
+
+      - name: Panel dimensions
+        run: |
+          F=arch/arm64/boot/dts/qcom/dsi-panel-k6-38-0c-0a-fhd-dsc-video.dtsi
+          if [ "${{ inputs.variant }}" = "MIUI" ]; then
+            sed -i 's/qcom,mdss-pan-physical-width-dimension = <69>;$/qcom,mdss-pan-physical-width-dimension = <695>;/' $F
+            sed -i 's/qcom,mdss-pan-physical-height-dimension = <154>;$/qcom,mdss-pan-physical-height-dimension = <1546>;/' $F
+          else
+            sed -i 's/qcom,mdss-pan-physical-width-dimension = <695>;$/qcom,mdss-pan-physical-width-dimension = <69>;/' $F
+            sed -i 's/qcom,mdss-pan-physical-height-dimension = <1546>;$/qcom,mdss-pan-physical-height-dimension = <154>;/' $F
+          fi
+          grep -n "physical-.*-dimension" $F | head
+
+      - name: Apply NoMount
+        run: |
+          curl -LSs "https://raw.githubusercontent.com/maxsteeel/nomount/refs/heads/dev/kernel/setup.sh" | bash -s master
+
+      - name: Crown his spoofed manager package
+        run: |
+          set -e
+          F=drivers/kernelsu/manager/throne_tracker.c
+          if grep -q 'sqtxnt.xhdydg.fgzsgq' "$F"; then
+            echo "package already present in the manager list"
+          else
+            sed -i 's@#define is_spoof2_apk(tgt) extra_manager_apk(tgt, "dpdluu.kbofsg.hxpdvd") // BakaSU Spoof@&\n#define is_spoof3_apk(tgt) extra_manager_apk(tgt, "sqtxnt.xhdydg.fgzsgq") // KSUN Spoof (his manager)@' "$F"
+            sed -i 's@is_spoof2_apk(tgt))@is_spoof2_apk(tgt) || is_spoof3_apk(tgt))@' "$F"
+            sed -i 's@is_ksun_apk(np->package) || is_spoof1_apk(np->package)@is_ksun_apk(np->package) || is_spoof1_apk(np->package) || is_spoof3_apk(np->package)@' "$F"
+          fi
+          echo "--- manager list now:"
+          grep -n 'sqtxnt.xhdydg.fgzsgq' "$F"
+          grep -c 'is_spoof3_apk' "$F"
+          grep -E "KSU_VERSION :=|KSU_KSUN_OFFSET|KSU_KSUN_TAG" drivers/kernelsu/Makefile
+          grep -c "KSU_SUSFS" drivers/kernelsu/Kconfig
+
+      - name: Hook KSU supercall into reboot syscall
+        run: |
+          python3 - <<'PYEOF'
+          import io, sys
+
+          p = "kernel/reboot.c"
+          with io.open(p, encoding="utf-8", errors="surrogateescape") as f:
+              s = f.read()
+
+          func = "SYSCALL_DEFINE4(reboot, int, magic1, int, magic2, unsigned int, cmd,"
+          decl = "#ifdef CONFIG_KSU\nextern int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd, void __user **arg);\n#endif\n\n"
+          call = "#ifdef CONFIG_KSU\n\tksu_handle_sys_reboot(magic1, magic2, cmd, &arg);\n#endif\n"
+          anchor = "\tint ret = 0;\n"
+
+          i = s.find(func)
+          if i < 0:
+              sys.exit("MISSING reboot syscall definition")
+          s = s[:i] + decl + s[i:]
+
+          i = s.find(func)
+          j = s.find(anchor, i)
+          if j < 0:
+              sys.exit("MISSING int ret = 0 inside reboot syscall")
+          k = j + len(anchor)
+          s = s[:k] + call + s[k:]
+
+          with io.open(p, "w", encoding="utf-8", errors="surrogateescape") as f:
+              f.write(s)
+          print("reboot.c patched")
+          PYEOF
+          grep -n "ksu_handle_sys_reboot" kernel/reboot.c
+
+      - name: Build kernel
+        timeout-minutes: 60
+        run: |
+          set -e
+          export ARCH=arm64
+          export PATH="$CLANG_PATH/bin:$GCC64_PATH/bin:$GCC32_PATH/bin:$PATH"
+          export KBUILD_BUILD_USER=slipz
+          export KBUILD_BUILD_HOST=SIX
+          export KBUILD_COMPILER_STRING="$CLANG_PATH/bin/clang"
+          make O=out vendor/sweet_defconfig
+          make -j$(nproc --all) O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 \
+            CC=clang \
+            CLANG_TRIPLE=aarch64-linux-gnu- \
+            CROSS_COMPILE=$GCC64_PATH/bin/aarch64-elf- \
+            CROSS_COMPILE_ARM32=$GCC32_PATH/bin/arm-eabi-
+          ls -l out/arch/arm64/boot/Image.gz out/arch/arm64/boot/dtb.img out/arch/arm64/boot/dtbo.img
+          cp out/.config out/sweet_defconfig.txt
+
+      - name: Package AnyKernel3 zip
+        run: |
+          set -e
+          STAMP=$(date +%d%m%Y-%H%M)
+          git clone --depth=1 https://github.com/slipzryzens/anykernel3 -b main AnyKernel3
+          cp out/arch/arm64/boot/Image.gz AnyKernel3/Image.gz
+          cp out/arch/arm64/boot/dtbo.img AnyKernel3/dtbo.img
+          cp out/arch/arm64/boot/dtb.img AnyKernel3/dtb.img
+          cd AnyKernel3
+          printf 'XneverXOS\nkernel by Abo Youssef\n' > banner
+          sed -i 's/^kernel\.string=.*/kernel.string=XneverXOS - kernel by Abo Youssef/' anykernel.sh
+          cat banner
+          grep -n '^kernel\.string' anykernel.sh
+          zip -r "XneverXOS-${{ inputs.variant }}-STOCK-${STAMP}.zip" *
+
+      - name: Upload kernel
+        uses: actions/upload-artifact@v4
+        with:
+          name: XneverXOS-stock-${{ inputs.variant }}
+          path: |
+            AnyKernel3/*.zip
+            out/sweet_defconfig.txt
+          retention-days: 30
+
+  battery:
+    name: msperf-kver (battery build, frequency control off, reported release 5.10.198)
+    if: inputs.target != 'stock'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet
+          sudo rm -rf /usr/local/lib/android
+          sudo rm -rf /opt/ghc
+          sudo rm -rf /opt/hostedtoolcache/CodeQL
+          sudo rm -rf /usr/local/share/boost
+          sudo rm -rf /usr/share/swift
+          sudo rm -rf /usr/local/.ghcup
+          sudo apt-get clean
+          df -h /
+
+      - name: Install dependencies
+        run: |
+          sudo apt update -y
+          sudo apt install -y bc cpio flex bison git python-is-python3 tar aria2 perl wget curl lz4 libssl-dev libxml2
+
+      - name: Clone toolchains
+        run: |
+          set -e
+          mkdir -p clang
+          cd clang
+          curl -L --fail --retry 3 -o clang.tar.zst https://github.com/Neutron-Toolchains/clang-build-catalogue/releases/download/10032024/neutron-clang-10032024.tar.zst
+          tar --use-compress-program=unzstd -xvf clang.tar.zst
+          cd ..
+          git clone https://github.com/greenforce-project/gcc-arm64 -b main --depth=1 gcc64
+          git clone https://github.com/greenforce-project/gcc-arm -b main --depth=1 gcc32
+          echo "CLANG_PATH=$(pwd)/clang" >> $GITHUB_ENV
+          echo "GCC64_PATH=$(pwd)/gcc64" >> $GITHUB_ENV
+          echo "GCC32_PATH=$(pwd)/gcc32" >> $GITHUB_ENV
+
+      - name: Panel dimensions
+        run: |
+          F=arch/arm64/boot/dts/qcom/dsi-panel-k6-38-0c-0a-fhd-dsc-video.dtsi
+          if [ "${{ inputs.variant }}" = "MIUI" ]; then
+            sed -i 's/qcom,mdss-pan-physical-width-dimension = <69>;$/qcom,mdss-pan-physical-width-dimension = <695>;/' $F
+            sed -i 's/qcom,mdss-pan-physical-height-dimension = <154>;$/qcom,mdss-pan-physical-height-dimension = <1546>;/' $F
+          else
+            sed -i 's/qcom,mdss-pan-physical-width-dimension = <695>;$/qcom,mdss-pan-physical-width-dimension = <69>;/' $F
+            sed -i 's/qcom,mdss-pan-physical-height-dimension = <1546>;$/qcom,mdss-pan-physical-height-dimension = <154>;/' $F
+          fi
+          grep -n "physical-.*-dimension" $F | head
+
+      - name: Apply NoMount
+        run: |
+          curl -LSs "https://raw.githubusercontent.com/maxsteeel/nomount/refs/heads/dev/kernel/setup.sh" | bash -s master
+
+      - name: Crown his spoofed manager package
+        run: |
+          set -e
+          F=drivers/kernelsu/manager/throne_tracker.c
+          if grep -q 'sqtxnt.xhdydg.fgzsgq' "$F"; then
+            echo "package already present in the manager list"
+          else
+            sed -i 's@#define is_spoof2_apk(tgt) extra_manager_apk(tgt, "dpdluu.kbofsg.hxpdvd") // BakaSU Spoof@&\n#define is_spoof3_apk(tgt) extra_manager_apk(tgt, "sqtxnt.xhdydg.fgzsgq") // KSUN Spoof (his manager)@' "$F"
+            sed -i 's@is_spoof2_apk(tgt))@is_spoof2_apk(tgt) || is_spoof3_apk(tgt))@' "$F"
+            sed -i 's@is_ksun_apk(np->package) || is_spoof1_apk(np->package)@is_ksun_apk(np->package) || is_spoof1_apk(np->package) || is_spoof3_apk(np->package)@' "$F"
+          fi
+          echo "--- manager list now:"
+          grep -n 'sqtxnt.xhdydg.fgzsgq' "$F"
+          grep -c 'is_spoof3_apk' "$F"
+          grep -E "KSU_VERSION :=|KSU_KSUN_OFFSET|KSU_KSUN_TAG" drivers/kernelsu/Makefile
+          grep -c "KSU_SUSFS" drivers/kernelsu/Kconfig
+
+      - name: Hook KSU supercall into reboot syscall
+        run: |
+          python3 - <<'PYEOF'
+          import io, sys
+
+          p = "kernel/reboot.c"
+          with io.open(p, encoding="utf-8", errors="surrogateescape") as f:
+              s = f.read()
+
+          func = "SYSCALL_DEFINE4(reboot, int, magic1, int, magic2, unsigned int, cmd,"
+          decl = "#ifdef CONFIG_KSU\nextern int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd, void __user **arg);\n#endif\n\n"
+          call = "#ifdef CONFIG_KSU\n\tksu_handle_sys_reboot(magic1, magic2, cmd, &arg);\n#endif\n"
+          anchor = "\tint ret = 0;\n"
+
+          i = s.find(func)
+          if i < 0:
+              sys.exit("MISSING reboot syscall definition")
+          s = s[:i] + decl + s[i:]
+
+          i = s.find(func)
+          j = s.find(anchor, i)
+          if j < 0:
+              sys.exit("MISSING int ret = 0 inside reboot syscall")
+          k = j + len(anchor)
+          s = s[:k] + call + s[k:]
+
+          with io.open(p, "w", encoding="utf-8", errors="surrogateescape") as f:
+              f.write(s)
+          print("reboot.c patched")
+          PYEOF
+          grep -n "ksu_handle_sys_reboot" kernel/reboot.c
+
+      - name: Tune defconfig
+        run: |
+          set -e
+          D=arch/arm64/configs/vendor/sweet_defconfig
+          sed -i 's/^# CONFIG_KSU_SUSFS is not set/CONFIG_KSU_SUSFS=y/; s/^CONFIG_KSU_SUSFS=.*/CONFIG_KSU_SUSFS=y/' $D
+          sed -i 's/^CONFIG_INPUT_BOOST_DURATION_MS=.*/CONFIG_INPUT_BOOST_DURATION_MS=60/' $D
+          sed -i 's/^CONFIG_WAKE_BOOST_DURATION_MS=.*/CONFIG_WAKE_BOOST_DURATION_MS=400/' $D
+          sed -i 's/^CONFIG_DEVFREQ_WAKE_BOOST_DURATION_MS=.*/CONFIG_DEVFREQ_WAKE_BOOST_DURATION_MS=400/' $D
+          sed -i 's/^CONFIG_LOCALVERSION=.*/CONFIG_LOCALVERSION="-XneverXOS"/' $D
+          sed -i 's/^CONFIG_KSU_NOPRINTK=y/# CONFIG_KSU_NOPRINTK is not set/' $D
+          G=arch/arm64/boot/dts/qcom/sdmmagpie-gpu.dtsi
+          grep -nE '^CONFIG_(LOCALVERSION|KSU_SUSFS|INPUT_BOOST_DURATION_MS|INPUT_BOOST_FREQ_PERF|MAX_BOOST_FREQ_PERF|WAKE_BOOST_DURATION_MS|DEVFREQ_BOOST|DEVFREQ_INPUT_BOOST_DURATION_MS|DEVFREQ_WAKE_BOOST_DURATION_MS)=' $D
+          sed -i 's/^CONFIG_MSM_PERFORMANCE=y/# CONFIG_MSM_PERFORMANCE is not set/' $D
+          grep -q '^# CONFIG_MSM_PERFORMANCE is not set' $D || { echo "MSM_PERFORMANCE disable did not apply"; exit 1; }
+          grep -n 'MSM_PERFORMANCE' $D
+          # Reported kernel release spoof: userspace strings only.
+          # init/version.c feeds the utsname release (uname, /proc/version, /proc/sys/kernel/osrelease)
+          # and the dmesg banner. UTS_RELEASE in generated/utsrelease.h is NOT touched, so
+          # LINUX_VERSION_CODE and the module vermagic stay exactly as they were.
+          python3 - <<'PYEOF'
+          import io, re, sys
+          SPOOF = "5.10.198-XneverXOS"
+          p = "init/version.c"
+          s = io.open(p, encoding="utf-8").read()
+          if SPOOF in s:
+              print("already spoofed")
+          else:
+              s2 = re.sub(r'\.release(\s*)=\s*UTS_RELEASE,', lambda m: '.release%s= "%s",' % (m.group(1), SPOOF), s, count=1)
+              if s2 == s:
+                  sys.exit("MISSING utsname release line in init/version.c")
+              s3 = s2.replace('"Linux version " UTS_RELEASE " ("', '"Linux version " "%s" " ("' % SPOOF, 1)
+              if s3 == s2:
+                  sys.exit("MISSING linux_banner release in init/version.c")
+              io.open(p, "w", encoding="utf-8").write(s3)
+              print("spoofed utsname release and linux_banner")
+          PYEOF
+          grep -n '5.10.198-XneverXOS' init/version.c || { echo "spoof did not land"; exit 1; }
+          grep -q '^SUBLEVEL = 357' Makefile || { echo "Makefile version moved, refusing"; exit 1; }
+          grep -q '^PATCHLEVEL = 14' Makefile || { echo "Makefile version moved, refusing"; exit 1; }
+          grep -n '^VERSION = \|^PATCHLEVEL = \|^SUBLEVEL = \|^EXTRAVERSION = ' Makefile
+          # /proc/config.gz: with CONFIG_MACH_XIAOMI_SWEET=y, kernel/Makefile embeds
+          # arch/arm64/configs/stock_defconfig verbatim, so that file's heading is what a
+          # program reads there. Only its comment line changes; no config value is touched.
+          SF=arch/arm64/configs/stock_defconfig
+          sed -i 's/^# Linux\/arm64 .* Kernel Configuration$/# Linux\/arm64 5.10.198 Kernel Configuration/' $SF
+          grep -q '^# Linux/arm64 5.10.198 Kernel Configuration$' $SF || { echo "config.gz header did not apply"; exit 1; }
+          git diff --numstat $SF
+          head -4 $SF
+          grep -n 'CONFIG_KSU_NOPRINTK' $D
+          git diff --stat
+
+      - name: Build kernel
+        timeout-minutes: 60
+        run: |
+          set -e
+          export ARCH=arm64
+          export PATH="$CLANG_PATH/bin:$GCC64_PATH/bin:$GCC32_PATH/bin:$PATH"
+          export KBUILD_BUILD_USER=slipz
+          export KBUILD_BUILD_HOST=SIX
+          export KBUILD_COMPILER_STRING="$CLANG_PATH/bin/clang"
+          make O=out vendor/sweet_defconfig
+          make -j$(nproc --all) O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 \
+            CC=clang \
+            CLANG_TRIPLE=aarch64-linux-gnu- \
+            CROSS_COMPILE=$GCC64_PATH/bin/aarch64-elf- \
+            CROSS_COMPILE_ARM32=$GCC32_PATH/bin/arm-eabi-
+          ls -l out/arch/arm64/boot/Image.gz out/arch/arm64/boot/dtb.img out/arch/arm64/boot/dtbo.img
+          cp out/.config out/sweet_defconfig.txt
+
+      - name: Package AnyKernel3 zip
+        run: |
+          set -e
+          STAMP=$(date +%d%m%Y-%H%M)
+          git clone --depth=1 https://github.com/slipzryzens/anykernel3 -b main AnyKernel3
+          cp out/arch/arm64/boot/Image.gz AnyKernel3/Image.gz
+          cp out/arch/arm64/boot/dtbo.img AnyKernel3/dtbo.img
+          cp out/arch/arm64/boot/dtb.img AnyKernel3/dtb.img
+          cd AnyKernel3
+          printf 'XneverXOS\nkernel by Abo Youssef\n' > banner
+          sed -i 's/^kernel\.string=.*/kernel.string=XneverXOS - kernel by Abo Youssef/' anykernel.sh
+          cat banner
+          grep -n '^kernel\.string' anykernel.sh
+          zip -r "XneverXOS-${{ inputs.variant }}-MSPERF-KVER-${STAMP}.zip" *
+
+      - name: Upload kernel
+        uses: actions/upload-artifact@v4
+        with:
+          name: XneverXOS-msperf-kver-${{ inputs.variant }}
+          path: |
+            AnyKernel3/*.zip
+            out/sweet_defconfig.txt
+          retention-days: 30
