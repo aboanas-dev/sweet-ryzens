@@ -291,8 +291,15 @@ jobs:
           sed -i 's/^CONFIG_DEVFREQ_WAKE_BOOST_DURATION_MS=.*/CONFIG_DEVFREQ_WAKE_BOOST_DURATION_MS=400/' $D
           sed -i 's/^CONFIG_LOCALVERSION=.*/CONFIG_LOCALVERSION="-XneverXOS"/' $D
           sed -i 's/^CONFIG_KSU_NOPRINTK=y/# CONFIG_KSU_NOPRINTK is not set/' $D
+          G=arch/arm64/boot/dts/qcom/sdmmagpie-gpu.dtsi
+          sed -i 's/qcom,idle-timeout = <80>;/qcom,idle-timeout = <64>;/' $G
+          sed -i 's/^CONFIG_ANDROID_SIMPLE_LMK=y/# CONFIG_ANDROID_SIMPLE_LMK is not set/' $D
+          grep -q 'qcom,idle-timeout = <64>;' $G || { echo "GPU idle-timeout patch did not apply"; exit 1; }
+          grep -q '^# CONFIG_ANDROID_SIMPLE_LMK is not set' $D || { echo "simple_lmk patch did not apply"; exit 1; }
           grep -nE '^CONFIG_(LOCALVERSION|KSU_SUSFS|INPUT_BOOST_DURATION_MS|INPUT_BOOST_FREQ_PERF|MAX_BOOST_FREQ_PERF|WAKE_BOOST_DURATION_MS|DEVFREQ_BOOST|DEVFREQ_INPUT_BOOST_DURATION_MS|DEVFREQ_WAKE_BOOST_DURATION_MS)=' $D
           grep -n 'CONFIG_KSU_NOPRINTK' $D
+          grep -n 'ANDROID_SIMPLE_LMK' $D
+          grep -n 'idle-timeout' $G
           git diff --stat
 
       - name: Build kernel
