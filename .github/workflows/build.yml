@@ -10,6 +10,14 @@ on:
           - MIUI
           - AOSP
         default: MIUI
+      target:
+        description: "both = stock + battery, stock = untouched only, battery = tuned only"
+        type: choice
+        options:
+          - both
+          - stock
+          - battery
+        default: both
 
 permissions:
   contents: read
@@ -17,6 +25,7 @@ permissions:
 jobs:
   stock:
     name: stock (tree untouched)
+    if: inputs.target != 'battery'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -113,6 +122,7 @@ jobs:
 
   battery:
     name: battery (tuned)
+    if: inputs.target != 'stock'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -177,7 +187,8 @@ jobs:
           sed -i 's/^CONFIG_INPUT_BOOST_DURATION_MS=.*/CONFIG_INPUT_BOOST_DURATION_MS=60/' $D
           sed -i 's/^CONFIG_MAX_BOOST_FREQ_PERF=.*/CONFIG_MAX_BOOST_FREQ_PERF=1804800/' $D
           sed -i 's/^CONFIG_WAKE_BOOST_DURATION_MS=.*/CONFIG_WAKE_BOOST_DURATION_MS=400/' $D
-          grep -nE '^CONFIG_(KSU_SUSFS|INPUT_BOOST_DURATION_MS|INPUT_BOOST_FREQ_PERF|MAX_BOOST_FREQ_PERF|WAKE_BOOST_DURATION_MS)=' $D
+          sed -i 's/^CONFIG_DEVFREQ_WAKE_BOOST_DURATION_MS=.*/CONFIG_DEVFREQ_WAKE_BOOST_DURATION_MS=400/' $D
+          grep -nE '^CONFIG_(KSU_SUSFS|INPUT_BOOST_DURATION_MS|INPUT_BOOST_FREQ_PERF|MAX_BOOST_FREQ_PERF|WAKE_BOOST_DURATION_MS|DEVFREQ_BOOST|DEVFREQ_INPUT_BOOST_DURATION_MS|DEVFREQ_WAKE_BOOST_DURATION_MS)=' $D
           git diff --stat
 
       - name: Build kernel
