@@ -81,4 +81,4 @@ jobs:
           git config user.email "aboanas-dev@users.noreply.github.com"
           git add -A
           git commit -m "XneverXOS: base on slipzsix SR-Staging; crown three KSUN manager names; MSPERF in defconfig; reported release 4.14.186"
-          git push origin xneverxos-14186
+          git push "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:refs/heads/xneverxos-14186
