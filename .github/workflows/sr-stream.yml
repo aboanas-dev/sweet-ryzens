@@ -1,6 +1,16 @@
 name: sr-stream
+
 on:
   workflow_dispatch:
+    inputs:
+      channel:
+        description: "Staging -> zips on SourceForge | Release -> changelog + zips on GitHub Releases"
+        type: choice
+        options:
+          - Staging
+          - Release
+        default: Staging
+
 jobs:
   build:
     runs-on: ubuntu-24.04
@@ -8,13 +18,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [MIUI, LEGACY, AOSP, AOSP-NSU]
+        variant: [MIUI, LEGACY, AOSP, AOSP-NSU, MIUI-NSU]
     steps:
     - name: Checkout Code
       uses: actions/checkout@v4
       with:
           fetch-depth: 1
-      
+
     - name: 💽 Free Disk Space
       run: |
             echo "Disk before cleanup:"
@@ -29,18 +39,34 @@ jobs:
             sudo apt-get clean
             echo "Disk after cleanup:"
             df -h /
-      
+
     - name: 🕚 Prepare timezone 
       run: |
             echo "BUILD_TIME=$(TZ=Asia/Jakarta date "+%d%m%Y-%H%M")" >> $GITHUB_ENV
             sudo rm /etc/localtime
             sudo ln -s /usr/share/zoneinfo/Asia/Jakarta /etc/localtime
-        
+
     - name: ♻️ Install Dependencies
       run: |
-            sudo apt update -y
-            sudo apt install -y bc cpio flex bison git python-is-python3 tar aria2 perl wget curl lz4 libssl-dev libxml2
-        
+            set -euo pipefail
+
+            # The hosted runner image ships packages.microsoft.com (dotnet /
+            # Azure CLI) repos that are not needed here. They sometimes answer
+            # 403, which makes `apt update` exit 100 and kills the whole build.
+            sudo find /etc/apt/sources.list.d -maxdepth 1 -type f \
+              \( -iname '*microsoft*' -o -iname '*azure*' \) -print -delete || true
+
+            # Flaky mirrors can also make apt fail; retry once, then continue
+            # with the package lists that are already present on the runner.
+            if ! sudo apt-get update -y; then
+              echo "::warning::apt update failed, retrying in 10s"
+              sleep 10
+              sudo apt-get update -y \
+                || echo "::warning::apt update still failing, using existing package lists"
+            fi
+
+            sudo apt-get install -y bc cpio flex bison git python-is-python3 tar aria2 perl wget curl lz4 libssl-dev libxml2
+
     - name: ♻️ Cloning Toolchains 
       run: |
             set -e
@@ -57,7 +83,7 @@ jobs:
             echo "PATH=$(pwd)/clang/bin:$PATH" >> $GITHUB_ENV
             echo "GCC64_PATH=$(pwd)/gcc64" >> $GITHUB_ENV
             echo "GCC32_PATH=$(pwd)/gcc32" >> $GITHUB_ENV
-            
+
     - name: 📂 Apply patch for LEGACY variant
       if: matrix.variant == 'LEGACY'
       run: |
@@ -80,27 +106,33 @@ jobs:
       run: |
             git config --global user.name "GitHub Actions Bot"
             git config --global user.email "actions@github.com"
-            git fetch --no-tags --depth=2 origin 3e33e6ce5aad19bba147d7774983b95f0cf20df6
-            git revert --no-edit 3e33e6ce5aad19bba147d7774983b95f0cf20df6
+            git fetch --no-tags --depth=2 origin aff6333cd2c531af633843de3146edcfcdad6658
+            git revert --no-edit aff6333cd2c531af633843de3146edcfcdad6658
+
+    - name: 📂 Apply patch for MIUI-NSU variant
+      if: matrix.variant == 'MIUI-NSU'
+      run: |
+            git config --global user.name "GitHub Actions Bot"
+            git config --global user.email "actions@github.com"
+            git fetch --no-tags --depth=2 origin aff6333cd2c531af633843de3146edcfcdad6658
+            git revert --no-edit aff6333cd2c531af633843de3146edcfcdad6658
 
     - name: ♻️ Set Build Filename Prefix
       run: |
             if [ "${{ matrix.variant }}" == "MIUI" ]; then
               echo "PREFIX=MIUI" >> $GITHUB_ENV
-              echo "KERNEL_NAME=SUperRyzeNS [MIUI]" >> $GITHUB_ENV
             elif [ "${{ matrix.variant }}" == "AOSP" ]; then
               echo "PREFIX=AOSP" >> $GITHUB_ENV
-              echo "KERNEL_NAME=SUperRyzeNS [AOSP]" >> $GITHUB_ENV
             elif [ "${{ matrix.variant }}" == "AOSP-NSU" ]; then
               echo "PREFIX=AOSP-NSU" >> $GITHUB_ENV
-              echo "KERNEL_NAME=SUperRyzeNS [AOSP-NSU]" >> $GITHUB_ENV
+            elif [ "${{ matrix.variant }}" == "MIUI-NSU" ]; then
+              echo "PREFIX=MIUI-NSU" >> $GITHUB_ENV
             else
               echo "PREFIX=LEGACY" >> $GITHUB_ENV
-              echo "KERNEL_NAME=SUperRyzeNS [LEGACY]" >> $GITHUB_ENV
             fi
 
     - name: 🖥️ MIUI Dimension
-      if: matrix.variant == 'MIUI' || matrix.variant == 'LEGACY'
+      if: matrix.variant == 'MIUI' || matrix.variant == 'LEGACY' || matrix.variant == 'MIUI-NSU'
       run: |
             sed -i 's/qcom,mdss-pan-physical-width-dimension = <69>;$/qcom,mdss-pan-physical-width-dimension = <695>;/' arch/arm64/boot/dts/qcom/dsi-panel-k6-38-0c-0a-fhd-dsc-video.dtsi
             sed -i 's/qcom,mdss-pan-physical-height-dimension = <154>;$/qcom,mdss-pan-physical-height-dimension = <1546>;/' arch/arm64/boot/dts/qcom/dsi-panel-k6-38-0c-0a-fhd-dsc-video.dtsi
@@ -110,11 +142,11 @@ jobs:
       run: |
             sed -i 's/qcom,mdss-pan-physical-width-dimension = <695>;$/qcom,mdss-pan-physical-width-dimension = <69>;/' arch/arm64/boot/dts/qcom/dsi-panel-k6-38-0c-0a-fhd-dsc-video.dtsi
             sed -i 's/qcom,mdss-pan-physical-height-dimension = <1546>;$/qcom,mdss-pan-physical-height-dimension = <154>;/' arch/arm64/boot/dts/qcom/dsi-panel-k6-38-0c-0a-fhd-dsc-video.dtsi
-            
+
     - name: 🛡️Apply NoMount
       run: |
             curl -LSs "https://raw.githubusercontent.com/maxsteeel/nomount/refs/heads/dev/kernel/setup.sh" | bash -s master
-    
+
     - name: ♻️ Build 🦊SUperRyzeNS
       timeout-minutes: 60
       run: |
@@ -130,7 +162,7 @@ jobs:
              CROSS_COMPILE=$GCC64_PATH/bin/aarch64-elf- \
              CROSS_COMPILE_ARM32=$GCC32_PATH/bin/arm-eabi-
            mv out/.config out/sweet_defconfig.txt
-           
+
     - name: 📩 Upload defconfig 
       uses: actions/upload-artifact@v4
       with:
@@ -139,7 +171,7 @@ jobs:
 
     - name: ♻️ Fetch AnyKernel3
       run: |
-           git clone --depth=1 https://github.com/slipzryzens/anykernel3 -b main AnyKernel3  
+           git clone --depth=1 https://github.com/slipzsix/Anykernel3 -b main AnyKernel3  
            cp out/arch/arm64/boot/Image.gz AnyKernel3/Image.gz
            cp out/arch/arm64/boot/dtbo.img AnyKernel3/dtbo.img
            cp out/arch/arm64/boot/dtb.img AnyKernel3/dtb.img
@@ -152,29 +184,651 @@ jobs:
         name: SUperRyzeNS-${{ env.PREFIX }}-${{ env.BUILD_TIME }}
         path: AnyKernel3/SUperRyzeNS-${{ env.PREFIX }}-${{ env.BUILD_TIME }}.zip
 
-    - name: 💌 Sending to zeNS Telegram Bot
-      if: success()
-      timeout-minutes: 10
+  release:
+    needs: build
+    # Staging may publish the variants that succeeded even if one matrix job
+    # failed. Release requires the full matrix so partial builds never become
+    # a GitHub release.
+    if: ${{ !cancelled() && needs.build.result != 'skipped' && (needs.build.result == 'success' || !contains(github.event.inputs.channel || '', 'elease')) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    outputs:
+      release_tag: ${{ steps.reserve_sf.outputs.release_tag || steps.reserve_gh.outputs.release_tag }}
+      release_url: ${{ steps.reserve_sf.outputs.release_url || steps.reserve_gh.outputs.release_url }}
+      sf_upload: ${{ steps.upload_sf.outcome }}
+    steps:
+    - name: 🧭 Resolve channel
+      env:
+        INPUT_CHANNEL: ${{ github.event.inputs.channel }}
       run: |
+        set -euo pipefail
+        case "${INPUT_CHANNEL:-}" in
+          Release|release|SR-Release) CH='Release' ;;
+          Staging|staging|SR-Staging|'') CH='Staging' ;;
+          *) echo "Unknown channel '${INPUT_CHANNEL}', using Staging"
+             CH='Staging' ;;
+        esac
+        echo "CHANNEL=${CH}" >> "$GITHUB_ENV"
+        echo "Channel: ${CH}"
 
-        ZIP_NAME="SUperRyzeNS-${{ env.PREFIX }}-${{ env.BUILD_TIME }}.zip"
+    - name: 📄 Checkout
+      uses: actions/checkout@v4
+      with:
+        fetch-depth: 1
 
-        CAPTION="✅ <b>Kernel Build Success</b>
-        ━━━━━━━━━━━━━━━━━━━━━━━━━━━
-        Device          : Redmi Note 10 Pro
-        Kernel           : ${{ env.KERNEL_NAME }}
-        Toolchain      : Neutron / Google Clang
-        Sender          : zeNS Bot
-        Build Time    : ${{ env.BUILD_TIME }}
-        ━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+    - name: 📥 Download build artifacts
+      uses: actions/download-artifact@v4
+      with:
+        pattern: SUperRyzeNS-*
+        path: dist
+        merge-multiple: true
 
-        curl -v -f \
-          --connect-timeout 30 \
-          --max-time 300 \
-          --retry 3 \
-          --retry-delay 5 \
-          -F document=@"AnyKernel3/$ZIP_NAME" \
-          -F chat_id="${{ secrets.TG_CHAT_ID }}" \
-          -F parse_mode=HTML \
-          -F caption="$CAPTION" \
-          https://api.telegram.org/bot${{ secrets.TG_TOKEN }}/sendDocument
+    - name: 🧾 Check build output
+      run: |
+        set -euo pipefail
+        shopt -s nullglob
+        ZIPS=(dist/*.zip)
+        if [ ${#ZIPS[@]} -eq 0 ]; then
+          echo "No zip files found in dist/"
+          exit 1
+        fi
+        echo "Found ${#ZIPS[@]} zip(s):"
+        printf '  %s\n' "${ZIPS[@]##*/}"
+
+    - name: 🔑 Setup SourceForge SSH key
+      if: env.CHANNEL == 'Staging'
+      run: |
+        mkdir -p ~/.ssh
+        printf '%s\n' "${{ secrets.SF_SSH_KEY }}" > ~/.ssh/id_ed25519
+        chmod 600 ~/.ssh/id_ed25519
+        ssh-keyscan frs.sourceforge.net >> ~/.ssh/known_hosts 2>/dev/null || true
+
+    - name: 🏷️ Reserve Staging folder
+      id: reserve_sf
+      if: env.CHANNEL == 'Staging'
+      env:
+        SF_USERNAME: ${{ secrets.SF_USERNAME }}
+        SF_PROJECT: ${{ secrets.SF_PROJECT }}
+      run: |
+        set -euo pipefail
+        ROOT="/home/frs/project/${SF_PROJECT}"
+        SF_OPTS=(-q -i ~/.ssh/id_ed25519 -o StrictHostKeyChecking=no -o BatchMode=yes -o ConnectTimeout=30 -o ServerAliveInterval=15 -o ServerAliveCountMax=3)
+        SF_TARGET="${SF_USERNAME}@frs.sourceforge.net"
+        SF_ATTEMPTS=5
+        SF_RETRY_DELAY=15
+
+        sftp_batch() { sftp "${SF_OPTS[@]}" -b - "$SF_TARGET"; }
+
+        # SourceForge sometimes accepts the TCP connection and then closes it
+        # before sending the SSH banner (sftp exits 255). Retry that transport
+        # failure with backoff, but return other errors (auth, mkdir, ...) at
+        # once so they are not mistaken for "folder already exists".
+        sftp_with_retry() {
+          local batch="$1" attempt=1 rc out
+          while :; do
+            if out=$(printf '%s\n' "$batch" | sftp_batch 2>&1); then
+              printf '%s\n' "$out"
+              return 0
+            else
+              rc=$?
+            fi
+            printf '%s\n' "$out" >&2
+            # Auth/host-key problems also exit 255, but retrying cannot fix
+            # them and would only hide the real cause.
+            if printf '%s\n' "$out" | grep -qiE 'Permission denied|Too many authentication|Host key verification failed'; then
+              return "$rc"
+            fi
+            if [ "$rc" -ne 255 ] || [ "$attempt" -ge "$SF_ATTEMPTS" ]; then
+              return "$rc"
+            fi
+            echo "::warning::SourceForge SSH dropped (attempt ${attempt}/${SF_ATTEMPTS}), retrying in ${SF_RETRY_DELAY}s" >&2
+            sleep "$SF_RETRY_DELAY"
+            attempt=$((attempt + 1))
+            SF_RETRY_DELAY=$((SF_RETRY_DELAY * 2))
+          done
+        }
+
+        # Verify SSH works before reserving anything. Silently falling back to
+        # a made-up tag only moved the failure to the upload step later.
+        echo "Checking SourceForge SSH..."
+        if ! sftp_with_retry "pwd"; then
+          echo "::error::Could not open an SFTP session to SourceForge. If the log above says 'Connection closed' before the SSH banner, this is a SourceForge-side outage; if it says 'Permission denied', the SF_SSH_KEY secret is wrong. Re-run later or fix the secret."
+          exit 1
+        fi
+
+        # Staging is stamped with the build time itself (Staging-23112026-1200),
+        # so every build gets its own folder without keeping a counter.
+        STAMP=''
+        SRC=$(ls dist/SUperRyzeNS-MIUI-[0-9]*.zip 2>/dev/null | head -1 || true)
+        [ -n "$SRC" ] || SRC=$(ls dist/*.zip 2>/dev/null | head -1 || true)
+        if [ -n "$SRC" ]; then
+          STAMP=$(basename "$SRC" .zip | sed -nE 's/.*-([0-9]{8})-([0-9]{4})$/\1-\2/p')
+        fi
+        [ -n "$STAMP" ] || STAMP=$(TZ=Asia/Jakarta date '+%d%m%Y-%H%M')
+        echo "Staging build stamp: $STAMP"
+
+        # mkdir fails when the folder exists, so a second build in the same
+        # minute takes the next suffix instead of overwriting files.
+        TAG=""
+        for suffix in '' -2 -3 -4 -5; do
+          CAND="Staging-${STAMP}${suffix}"
+          if sftp_with_retry "mkdir ${ROOT}/${CAND}" >/dev/null 2>&1; then
+            TAG="$CAND"
+            break
+          else
+            rc=$?
+          fi
+          if [ "$rc" -eq 255 ]; then
+            echo "::error::SourceForge SSH dropped while creating ${ROOT}/${CAND}."
+            exit 1
+          fi
+          echo "Folder ${CAND} already exists, trying next suffix"
+        done
+        if [ -z "$TAG" ]; then
+          TAG="Staging-${STAMP}-$(TZ=Asia/Jakarta date '+%H%M%S')"
+          echo "WARNING: every suffix was taken, falling back to $TAG"
+        fi
+
+        echo "Staging folder: $TAG"
+        echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
+        echo "RELEASE_URL=https://sourceforge.net/projects/${SF_PROJECT}/files/${TAG}/" >> "$GITHUB_ENV"
+        echo "release_tag=$TAG" >> "$GITHUB_OUTPUT"
+        echo "release_url=https://sourceforge.net/projects/${SF_PROJECT}/files/${TAG}/" >> "$GITHUB_OUTPUT"
+
+    - name: 🏷️ Reserve GitHub release tag
+      id: reserve_gh
+      if: env.CHANNEL == 'Release'
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        # The release channel counts up from the existing v2.<n> tags, so the
+        # next build is always one above the highest published release.
+        LAST=$(git ls-remote --tags origin 2>/dev/null \
+          | sed -nE 's#.*refs/tags/(v2\.[0-9]+)$#\1#p' \
+          | sed 's/^v2\.//' | sort -n | tail -1 || true)
+        START=$(( ${LAST:-0} + 1 ))
+        if [ -n "$LAST" ]; then
+          echo "Highest tag: v2.${LAST} -> next is v2.${START}"
+        else
+          echo "No v2.<n> tag yet -> starting at v2.${START}"
+        fi
+
+        TAG=""
+        for i in $(seq 0 10); do
+          CAND="v2.$((START + i))"
+          # Creating the tag through the API is atomic: it fails when the tag
+          # already exists, so two builds can never take the same number.
+          if gh api --method POST "repos/${GITHUB_REPOSITORY}/git/refs" \
+               -f ref="refs/tags/${CAND}" -f sha="$GITHUB_SHA" >/dev/null 2>&1; then
+            TAG="$CAND"
+            break
+          fi
+          echo "Tag ${CAND} is already taken"
+        done
+        if [ -z "$TAG" ]; then
+          echo "Could not reserve a v2.<n> tag"
+          exit 1
+        fi
+        echo "Reserved tag: $TAG"
+
+        # Draft first: the banner, zips and notes are uploaded while the page
+        # is still private, then the release is published in one step.
+        gh api --method POST "repos/${GITHUB_REPOSITORY}/releases" \
+          -f tag_name="$TAG" \
+          -f target_commitish="$GITHUB_SHA" \
+          -f name="🦊𝗦𝗨𝗽𝗲𝗿𝗥𝘆𝘇𝗲𝗡𝗦™" \
+          -f body="Preparing ${TAG}…" \
+          -F draft=true >/dev/null
+
+        echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
+        echo "RELEASE_URL=https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG}" >> "$GITHUB_ENV"
+        echo "release_tag=$TAG" >> "$GITHUB_OUTPUT"
+        echo "release_url=https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG}" >> "$GITHUB_OUTPUT"
+
+    - name: 📝 Generate release notes
+      if: env.CHANNEL == 'Release'
+      run: |
+        set -euo pipefail
+        shopt -s nullglob
+
+        TEMPLATE=.github/release/RELEASE.md
+        if [ ! -f "$TEMPLATE" ]; then
+          echo "Missing $TEMPLATE"
+          exit 1
+        fi
+
+        # Change the hero picture by replacing .github/release/banner.* — it is
+        # uploaded as a release asset and embedded straight from that asset URL,
+        # so the page stays valid forever without user-attachment links.
+        BANNER=''
+        for f in .github/release/banner.*; do
+          BANNER="$f"
+          break
+        done
+        if [ -z "$BANNER" ]; then
+          echo "Missing .github/release/banner.*"
+          exit 1
+        fi
+        BANNER_NAME="$(basename "$BANNER")"
+        cp "$BANNER" "dist/${BANNER_NAME}"
+
+        BANNER_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/${BANNER_NAME}"
+        sed -e "s|{{BANNER}}|${BANNER_URL}|g" \
+            -e "s|{{TAG}}|${RELEASE_TAG}|g" \
+            "$TEMPLATE" > dist/RELEASE.md
+
+        if grep -q '{{' dist/RELEASE.md; then
+          echo "Unfilled placeholder left in the release notes:"
+          grep -n '{{' dist/RELEASE.md || true
+          exit 1
+        fi
+        echo "--- release notes preview ---"
+        head -8 dist/RELEASE.md
+
+    - name: 📤 Upload zips to SourceForge
+      id: upload_sf
+      if: env.CHANNEL == 'Staging'
+      run: |
+        set -euo pipefail
+        SF_USER="${{ secrets.SF_USERNAME }}"
+        SF_PROJECT="${{ secrets.SF_PROJECT }}"
+        REMOTE="/home/frs/project/${SF_PROJECT}/${RELEASE_TAG}"
+        SF_OPTS=(-q -i ~/.ssh/id_ed25519 -o StrictHostKeyChecking=no -o BatchMode=yes -o ConnectTimeout=30 -o ServerAliveInterval=15 -o ServerAliveCountMax=3)
+        SF_TARGET="${SF_USER}@frs.sourceforge.net"
+        SF_ATTEMPTS=5
+        SF_RETRY_DELAY=15
+
+        shopt -s nullglob
+        ZIPS=(dist/*.zip)
+        if [ ${#ZIPS[@]} -eq 0 ]; then
+          echo "No zip files found in dist/"
+          exit 1
+        fi
+
+        # Staging publishes the flashable zips only: no README, no banner.
+        # SourceForge FRS only allows sftp/scp (restricted shell), so no ssh/rsync.
+        BATCH="$RUNNER_TEMP/sftp-batch.txt"
+        {
+          echo "-mkdir ${REMOTE}"
+          for zip in "${ZIPS[@]}"; do
+            echo "put ${zip} ${REMOTE}/$(basename "$zip")"
+          done
+          echo "ls -la ${REMOTE}"
+        } > "$BATCH"
+
+        # Retry the whole batch on transport failures. Repeating it is safe:
+        # "-mkdir" ignores "already exists" and "put" overwrites the same file.
+        sftp_batch() { sftp "${SF_OPTS[@]}" -b "$BATCH" "$SF_TARGET"; }
+        attempt=1
+        while :; do
+          if out=$(sftp_batch 2>&1); then
+            printf '%s\n' "$out"
+            break
+          else
+            rc=$?
+          fi
+          printf '%s\n' "$out" >&2
+          if printf '%s\n' "$out" | grep -qiE 'Permission denied|Too many authentication|Host key verification failed'; then
+            echo "::error::SourceForge rejected the SSH key. Check the SF_SSH_KEY secret; retrying will not help."
+            exit "$rc"
+          fi
+          if [ "$rc" -ne 255 ] || [ "$attempt" -ge "$SF_ATTEMPTS" ]; then
+            if [ "$rc" -eq 255 ]; then
+              echo "::error::SourceForge closed the SSH connection before the banner. This is a SourceForge-side outage, not the SSH key or workflow; re-run the job later."
+            fi
+            exit "$rc"
+          fi
+          echo "::warning::SourceForge upload connection dropped (attempt ${attempt}/${SF_ATTEMPTS}), retrying in ${SF_RETRY_DELAY}s"
+          sleep "$SF_RETRY_DELAY"
+          attempt=$((attempt + 1))
+          SF_RETRY_DELAY=$((SF_RETRY_DELAY * 2))
+        done
+        echo "Uploaded ${#ZIPS[@]} zip(s) to ${REMOTE}"
+
+    - name: 📤 Upload assets to GitHub release
+      if: env.CHANNEL == 'Release'
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        shopt -s nullglob
+        ZIPS=(dist/*.zip)
+        if [ ${#ZIPS[@]} -eq 0 ]; then
+          echo "No zip files found in dist/"
+          exit 1
+        fi
+        gh release upload "$RELEASE_TAG" \
+          --repo "$GITHUB_REPOSITORY" \
+          --clobber \
+          "${ZIPS[@]}" dist/banner.*
+        echo "Assets on the draft:"
+        gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+          --json assets --jq '.assets[].name'
+
+    - name: 🚀 Publish GitHub release
+      if: env.CHANNEL == 'Release'
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        gh release edit "$RELEASE_TAG" \
+          --repo "$GITHUB_REPOSITORY" \
+          --notes-file dist/RELEASE.md \
+          --draft=false \
+          --latest
+        echo "Published: $RELEASE_URL"
+
+    - name: ⏳ Wait for SourceForge to publish
+      if: env.CHANNEL == 'Staging'
+      run: |
+        set -euo pipefail
+        SF_PROJECT="${{ secrets.SF_PROJECT }}"
+        shopt -s nullglob
+        ZIPS=(dist/*.zip)
+        for attempt in $(seq 1 6); do
+          READY=1
+          for zip in "${ZIPS[@]}"; do
+            URL="https://sourceforge.net/projects/${SF_PROJECT}/files/${RELEASE_TAG}/$(basename "$zip")/download"
+            CODE=$(curl -s -o /dev/null -w '%{http_code}' -A 'Mozilla/5.0' --max-time 20 "$URL" || echo 000)
+            case "$CODE" in
+              200|301|302) ;;
+              *) READY=0 ;;
+            esac
+          done
+          if [ "$READY" -eq 1 ]; then
+            echo "All files are live on SourceForge"
+            break
+          fi
+          echo "SourceForge not ready yet (attempt ${attempt}/6)"
+          sleep 15
+        done
+
+    - name: ⏳ Verify GitHub release
+      if: env.CHANNEL == 'Release'
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        EXPECTED=$(( $(ls -1 dist/*.zip | wc -l) + 1 ))
+        for attempt in $(seq 1 12); do
+          INFO=$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --json isDraft,assets 2>/dev/null || echo '{}')
+          DRAFT=$(printf '%s' "$INFO" | jq -r 'if .isDraft == null then "unknown" elif .isDraft then "true" else "false" end')
+          HAVE=$(printf '%s' "$INFO" | jq -r '.assets // [] | length')
+          if [ "$DRAFT" = "false" ] && [ "${HAVE:-0}" -ge "$EXPECTED" ] \
+             && curl -sf -o /dev/null -A 'Mozilla/5.0' --max-time 20 "$RELEASE_URL"; then
+            echo "Release is live with ${HAVE}/${EXPECTED} assets"
+            exit 0
+          fi
+          echo "Release not ready yet (attempt ${attempt}/12, draft=${DRAFT}, assets=${HAVE:-0}/${EXPECTED})"
+          sleep 10
+        done
+        echo "WARNING: release did not verify in time, check $RELEASE_URL"
+
+    - name: 💌 Send Telegram release
+      if: ${{ needs.build.result == 'success' }}
+      env:
+        TG_TOKEN: ${{ secrets.TG_TOKEN }}
+        TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+      run: |
+        set -uo pipefail
+        esc() { sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
+        nb() { sed 's/^\([^ ]*\) /\1\&nbsp;/'; }
+        zw() { sed 's/\([-_]\)/\1\xe2\x80\x8b/g'; }
+        row() { printf '<tr><th align="left">%s</th><td>%s</td></tr>' "$(nb <<< "$1")" "$(esc <<< "$2" | nb | zw)"; }
+        btn() {
+          local u
+          u="$(esc <<< "$2" | sed 's/"/\&quot;/g')"
+          printf '<tg-button-row><tg-button type="url" url="%s" style="success">%s</tg-button></tg-button-row>' "$u" "$1"
+        }
+
+        ROWS=''
+        BUTTONS=''
+        LINES=''
+        KB='[]'
+        FOUND=0
+        BUILD_TIME=''
+        for variant in MIUI MIUI-NSU LEGACY AOSP AOSP-NSU; do
+          if [ "$variant" = "AOSP" ]; then
+            FILE=$(find dist -maxdepth 1 -type f -name 'SUperRyzeNS-AOSP-*.zip' ! -name '*-AOSP-NSU-*' | head -1)
+          elif [ "$variant" = "MIUI" ]; then
+            FILE=$(find dist -maxdepth 1 -type f -name 'SUperRyzeNS-MIUI-*.zip' ! -name '*-MIUI-NSU-*' | head -1)
+          else
+            FILE=$(find dist -maxdepth 1 -type f -name "SUperRyzeNS-${variant}-*.zip" | head -1)
+          fi
+          [ -n "$FILE" ] || continue
+          BASE=$(basename "$FILE" .zip)
+          NAME=$(printf '%s' "$BASE" | sed -E 's/-[0-9]{8}-[0-9]{4}$//')
+          if [ -z "$BUILD_TIME" ]; then
+            STAMP=$(printf '%s' "$BASE" | sed -nE 's/.*-([0-9]{8})-([0-9]{4})$/\1 \2/p')
+            if [ -n "$STAMP" ]; then
+              D=${STAMP% *}
+              T=${STAMP#* }
+              BUILD_TIME="${D:0:2}-${D:2:2}-${D:4:4} ${T:0:2}:${T:2:2} WIB"
+            fi
+          fi
+          FOUND=$((FOUND+1))
+          ROWS+="$(row "♻️ ${variant}" "📁 ${NAME}")"
+          LINES+="♻️ ${variant} — 📁 ${NAME}"$'\n'
+        done
+        if [ "$FOUND" -eq 0 ]; then
+          echo "No zip files to announce"
+          exit 1
+        fi
+        ROWS+="$(row "🟢 Build Status" "✅ All variants built cleanly.")"
+        [ -n "$BUILD_TIME" ] || BUILD_TIME='unknown'
+
+        BUTTONS="$(btn "DOWNLOAD" "$RELEASE_URL")"
+
+        MGR=''
+        MGR+='<tg-button-row>'
+        MGR+='<tg-button type="url" style="success" url="https://t.me/KernelSU_group/3234/502075">KernelSU</tg-button>'
+        MGR+='<tg-button type="url" style="success" url="https://t.me/ksunext_ci/15283">KernelSU-Next</tg-button>'
+        MGR+='</tg-button-row>'
+        MGR+='<tg-button-row>'
+        MGR+='<tg-button type="url" style="success" url="https://t.me/BakaSU_Grp/4/354203">BakaSU</tg-button>'
+        MGR+='<tg-button type="url" style="success" url="https://t.me/FinaSU/109">FinaSU</tg-button>'
+        MGR+='</tg-button-row>'
+
+        KB=$(jq -c \
+          --arg t "DOWNLOAD" --arg u "$RELEASE_URL" \
+          --arg ksu "https://t.me/KernelSU_group/3234/502075" \
+          --arg ksun "https://t.me/ksunext_ci/15283" \
+          --arg fina "https://t.me/FinaSU/109" \
+          --arg baka "https://t.me/BakaSU_Grp/4/354203" \
+          '[[{"text":$t,"url":$u}],
+            [{"text":"KernelSU","url":$ksu},{"text":"KernelSU-Next","url":$ksun}],
+            [{"text":"BakaSU","url":$baka},{"text":"FinaSU","url":$fina}]]')
+
+        HTML="<tg-button-row><tg-button type=\"callback_data\" style=\"success\" data=\"noop\">🦊SUperRyzeNS™</tg-button></tg-button-row>"
+        HTML+="<table bordered>${ROWS}</table>"
+        HTML+="<table bordered>"
+        HTML+="$(row "Release tag" "$RELEASE_TAG")"
+        HTML+="$(row "Build time" "$BUILD_TIME")"
+        HTML+="$(row "Device" "Redmi Note 10 Pro")"
+        HTML+="</table>"
+        HTML+="$BUTTONS"
+        HTML+="$MGR"
+
+        RICH=$(jq -nc --arg h "$HTML" '{html:$h, skip_entity_detection:true}')
+        RESP=$(curl -sS --connect-timeout 30 --max-time 60 -X POST \
+          "https://api.telegram.org/bot${TG_TOKEN}/sendRichMessage" \
+          --data-urlencode "chat_id=${TG_CHAT_ID}" \
+          --data-urlencode "rich_message=${RICH}" \
+          -w $'\n%{http_code}')
+        CODE=$(printf '%s' "$RESP" | tail -n1)
+        BODY=$(printf '%s' "$RESP" | sed '$d')
+        echo "sendRichMessage HTTP ${CODE}"
+        printf '%s\n' "$BODY" | head -c 1200
+
+        if [ "$CODE" != "200" ]; then
+          echo "Rich message failed, falling back to plain text"
+          TEXT=$'🦊 SUperRyzeNS™\n'
+          TEXT+="$LINES"
+          TEXT+=$'🟢 Build Status ✅ All variants built cleanly.\n'
+          TEXT+="🔗 ${RELEASE_URL}"$'\n'
+          TEXT+=$'Manager: <a href="https://t.me/KernelSU_group/3234/502075">KernelSU</a> <a href="https://t.me/ksunext_ci/15283">KernelSU-Next</a> / <a href="https://t.me/BakaSU_Grp/4/354203">BakaSU</a> <a href="https://t.me/FinaSU/109">FinaSU</a>'
+          PAYLOAD=$(jq -n --arg chat "$TG_CHAT_ID" --arg text "$TEXT" --argjson kb "$KB" '{chat_id:$chat, text:$text, parse_mode:"HTML", disable_web_page_preview:true, reply_markup:{inline_keyboard:$kb}}')
+          curl -sS --connect-timeout 30 --max-time 60 -H "Content-Type: application/json" -d "$PAYLOAD" "https://api.telegram.org/bot${TG_TOKEN}/sendMessage"
+        fi
+
+  failure:
+    needs: [build, release]
+    if: failure()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+    - name: 💌 Send Telegram failure notice
+      env:
+        TG_TOKEN: ${{ secrets.TG_TOKEN }}
+        TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+        GH_TOKEN: ${{ github.token }}
+        SF_UPLOAD_OUTCOME: ${{ needs.release.outputs.sf_upload }}
+        SF_DOWNLOAD_URL: ${{ needs.release.outputs.release_url }}
+      run: |
+        set -euo pipefail
+
+        esc() { sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
+        nb() { sed 's/^\([^ ]*\) /\1\&nbsp;/'; }
+        zw() { sed 's/\([-_]\)/\1\xe2\x80\x8b/g'; }
+        row() { printf '<tr><th align="left">%s</th><td>%s</td></tr>' "$(nb <<< "$1")" "$(esc <<< "$2" | nb | zw)"; }
+        btn() {
+          local u
+          u="$(esc <<< "$2" | sed 's/"/\&quot;/g')"
+          printf '<tg-button-row><tg-button type="url" url="%s" style="success">%s</tg-button></tg-button-row>' "$u" "$1"
+        }
+
+        RUN_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+
+        if ! JOBS=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs?per_page=100" 2>/dev/null); then
+          JOBS='{"jobs":[]}'
+        fi
+
+        # Any failed SourceForge-related release step (folder reservation,
+        # upload, or the publish wait) means the download URL is not usable.
+        SF_FAILED=0
+        if jq -e '[.jobs[]? | select(.name == "release") | .steps[]?
+                   | select(.conclusion == "failure") | .name
+                   | select(test("SourceForge|Reserve Staging folder"))] | length > 0' \
+             >/dev/null <<<"$JOBS"; then
+          SF_FAILED=1
+        fi
+
+        SF_OK=0
+        if [ "${SF_UPLOAD_OUTCOME:-}" = "success" ] && [ -n "${SF_DOWNLOAD_URL:-}" ] && [ "$SF_FAILED" = "0" ]; then
+          SF_OK=1
+        fi
+
+        # One row per matrix variant: the failed job is marked ❌, every job
+        # that finished cleanly still gets its flashable zip name.
+        ROWS=''
+        LINES=''
+        BUILD_FAILED=0
+        for variant in MIUI MIUI-NSU LEGACY AOSP AOSP-NSU; do
+          CONC=$(jq -r --arg n "build (${variant})" \
+            '[.jobs[]? | select(.name == $n) | .conclusion][0] // "missing"' <<<"$JOBS")
+          if [ "$CONC" = "success" ]; then
+            ROWS+="$(row "♻️ ${variant}" "📁 SUperRyzeNS-${variant}")"
+            LINES+="♻️ ${variant} — 📁 SUperRyzeNS-${variant}"$'\n'
+          else
+            BUILD_FAILED=1
+            ROWS+="$(row "♻️ ${variant}" "❌ fail")"
+            LINES+="♻️ ${variant} — ❌ fail"$'\n'
+          fi
+        done
+
+        if [ "$BUILD_FAILED" = "1" ] && [ "$SF_FAILED" = "1" ]; then
+          STATUS='🚫 build & upload failed'
+        elif [ "$BUILD_FAILED" = "1" ]; then
+          STATUS='🚫 some variants failed'
+        elif [ "$SF_FAILED" = "1" ]; then
+          STATUS='🚫 upload failed'
+        else
+          STATUS='🚫 release failed'
+        fi
+        ROWS+="$(row "🟠 Build Status" "${STATUS}")"
+        LINES+="🟠 Build Status — ${STATUS}"$'\n'
+
+        # Prefer the artifact timestamp (same value the success message shows),
+        # then fall back to the run start time.
+        if ! ARTS=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts?per_page=100" 2>/dev/null); then
+          ARTS='{"artifacts":[]}'
+        fi
+        ART=$(jq -r '[.artifacts[]?
+          | select(.name | test("^SUperRyzeNS-(MIUI|MIUI-NSU|LEGACY|AOSP|AOSP-NSU)-[0-9]{8}-[0-9]{4}$"))][0].name // empty' <<<"$ARTS")
+        BUILD_TIME=''
+        if [ -n "$ART" ]; then
+          STAMP=${ART##*-}
+          DATE=${ART%-*}
+          DATE=${DATE##*-}
+          if [ ${#DATE} -eq 8 ] && [ ${#STAMP} -eq 4 ]; then
+            BUILD_TIME="${DATE:0:2}-${DATE:2:2}-${DATE:4:4} ${STAMP:0:2}:${STAMP:2:2} WIB"
+          fi
+        fi
+        if [ -z "$BUILD_TIME" ]; then
+          if ! RUN=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" 2>/dev/null); then
+            RUN='{}'
+          fi
+          STARTED=$(jq -r '.run_started_at // .created_at // empty' <<<"$RUN")
+          if [ -n "$STARTED" ]; then
+            BUILD_TIME=$(TZ=Asia/Jakarta date -d "$STARTED" '+%d-%m-%Y %H:%M WIB' 2>/dev/null || true)
+          fi
+        fi
+        [ -n "$BUILD_TIME" ] || BUILD_TIME=$(TZ=Asia/Jakarta date '+%d-%m-%Y %H:%M WIB')
+
+        # Partial Staging builds that uploaded successfully get a DOWNLOAD
+        # button to SourceForge; SourceForge failures get UPLOAD FAIL. DETAIL
+        # always stays available, and manager buttons are never added here.
+        BTN_LABELS=()
+        BTN_URLS=()
+        if [ "$SF_OK" = "1" ]; then
+          BTN_LABELS+=("DOWNLOAD")
+          BTN_URLS+=("$SF_DOWNLOAD_URL")
+        elif [ "$SF_FAILED" = "1" ]; then
+          BTN_LABELS+=("UPLOAD FAIL")
+          BTN_URLS+=("$RUN_URL")
+        fi
+        BTN_LABELS+=("DETAIL")
+        BTN_URLS+=("$RUN_URL")
+
+        BUTTONS=''
+        KB='[]'
+        for i in "${!BTN_LABELS[@]}"; do
+          BUTTONS+="$(btn "${BTN_LABELS[$i]}" "${BTN_URLS[$i]}")"
+          KB=$(jq -c --arg t "${BTN_LABELS[$i]}" --arg u "${BTN_URLS[$i]}" \
+            '. + [[{"text":$t,"url":$u}]]' <<<"$KB")
+        done
+
+        HTML="<tg-button-row><tg-button type=\"callback_data\" style=\"success\" data=\"noop\">🦊SUperRyzeNS™</tg-button></tg-button-row>"
+        HTML+="<table bordered>${ROWS}</table>"
+        HTML+="<table bordered>"
+        HTML+="$(row "Run" "#${GITHUB_RUN_NUMBER}")"
+        HTML+="$(row "Build time" "$BUILD_TIME")"
+        HTML+="$(row "Device" "Redmi Note 10 Pro")"
+        HTML+="</table>"
+        HTML+="$BUTTONS"
+
+        RICH=$(jq -nc --arg h "$HTML" '{html:$h, skip_entity_detection:true}')
+        RESP=$(curl -sS --connect-timeout 30 --max-time 60 -X POST \
+          "https://api.telegram.org/bot${TG_TOKEN}/sendRichMessage" \
+          --data-urlencode "chat_id=${TG_CHAT_ID}" \
+          --data-urlencode "rich_message=${RICH}" \
+          -w $'\n%{http_code}')
+        CODE=$(printf '%s' "$RESP" | tail -n1)
+        BODY=$(printf '%s' "$RESP" | sed '$d')
+        echo "sendRichMessage HTTP ${CODE}"
+        printf '%s\n' "$BODY" | head -c 1200
+
+        if [ "$CODE" != "200" ]; then
+          echo "Rich message failed, falling back to plain text"
+          TEXT=$'🦊 SUperRyzeNS™\n'
+          TEXT+="$LINES"
+          TEXT+="🔗 ${RUN_URL}"$'\n'
+          PAYLOAD=$(jq -n --arg chat "$TG_CHAT_ID" --arg text "$TEXT" --argjson kb "$KB" \
+            '{chat_id:$chat, text:$text, parse_mode:"HTML", disable_web_page_preview:true, reply_markup:{inline_keyboard:$kb}}')
+          curl -sS --fail --connect-timeout 30 --max-time 60 -H "Content-Type: application/json" \
+            -d "$PAYLOAD" "https://api.telegram.org/bot${TG_TOKEN}/sendMessage"
+        fi
