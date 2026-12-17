@@ -312,6 +312,11 @@ jobs:
           grep -n 'CONFIG_KSU_NOPRINTK' $D
           git diff --stat
 
+      - name: Preflight - compile the KSU driver unit only
+        run: |
+          set -o pipefail
+          make O=out drivers/kernelsu/ 2>&1 | tee /tmp/ksu.log | tail -n 30
+
       - name: Build kernel
         timeout-minutes: 60
         run: |
@@ -322,13 +327,31 @@ jobs:
           export KBUILD_BUILD_HOST=SIX
           export KBUILD_COMPILER_STRING="$CLANG_PATH/bin/clang"
           make O=out vendor/sweet_defconfig
+          set -o pipefail
           make -j$(nproc --all) O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 \
             CC=clang \
             CLANG_TRIPLE=aarch64-linux-gnu- \
             CROSS_COMPILE=$GCC64_PATH/bin/aarch64-elf- \
-            CROSS_COMPILE_ARM32=$GCC32_PATH/bin/arm-eabi-
+            CROSS_COMPILE_ARM32=$GCC32_PATH/bin/arm-eabi- 2>&1 | tee /tmp/build.log | tail -n 40
           ls -l out/arch/arm64/boot/Image.gz out/arch/arm64/boot/dtb.img out/arch/arm64/boot/dtbo.img
           cp out/.config out/sweet_defconfig.txt
+
+      - name: Report the failure where it can be read
+        if: failure()
+        run: |
+          {
+            echo "### Build failed"
+            echo '```'
+            for f in /tmp/ksu.log /tmp/build.log; do
+              if [ -f "$f" ]; then
+                echo "== $f"
+                grep -n -i -E "error:|Error [0-9]|fatal|undefined reference|No rule to make" "$f" | head -30 || true
+                echo "-- last 25 lines"
+                tail -n 25 "$f" || true
+              fi
+            done
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Verify what the image reports
         run: |
