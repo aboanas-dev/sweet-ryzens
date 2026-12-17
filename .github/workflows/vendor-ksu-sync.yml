@@ -69,6 +69,16 @@ jobs:
           grep -n 'MSM_PERFORMANCE' "$D"
           grep -q '^# CONFIG_MSM_PERFORMANCE is not set$' "$D"
 
+      - name: Reported release 4.14.186 in the Makefile
+        run: |
+          set -e
+          sed -i 's/^VERSION = 4$/VERSION = 4/' Makefile
+          sed -i 's/^PATCHLEVEL = 14$/PATCHLEVEL = 14/' Makefile
+          sed -i 's/^SUBLEVEL = 357$/SUBLEVEL = 186/' Makefile
+          sed -i 's/^EXTRAVERSION = .*$/EXTRAVERSION =/' Makefile
+          grep -nE '^(VERSION|PATCHLEVEL|SUBLEVEL|EXTRAVERSION) =' Makefile
+          grep -q '^SUBLEVEL = 186$' Makefile
+
       - name: Reported release 4.14.186 in the build workflow
         run: |
           set -e
@@ -77,6 +87,7 @@ jobs:
           sed -i 's/reported release 5\.10\.198/reported release 4.14.186/g' "$W"
           sed -i 's#5\.10\.198 Kernel Configuration#4.14.186 Kernel Configuration#g' "$W"
           sed -i 's#MSPERF-KVER-${STAMP}#MSPERF-KSU32774-${STAMP}#g' "$W"
+          sed -i 's/SUBLEVEL = 357/SUBLEVEL = 186/g' "$W"
           grep -n '4\.14\.186' "$W"
           if grep -n '5\.10\.198' "$W"; then echo "OLD SPOOF LEFT BEHIND"; exit 1; fi
 
