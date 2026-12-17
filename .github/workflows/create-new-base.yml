@@ -65,10 +65,8 @@ jobs:
           sed -i 's/^CONFIG_MSM_PERFORMANCE=y$/# CONFIG_MSM_PERFORMANCE is not set/' "$D"
           grep -n 'MSM_PERFORMANCE' "$D"
           grep -q '^# CONFIG_MSM_PERFORMANCE is not set$' "$D"
-          sed -i 's/^VERSION = .*/VERSION = 4/' Makefile
-          sed -i 's/^PATCHLEVEL = .*/PATCHLEVEL = 14/' Makefile
-          sed -i 's/^SUBLEVEL = .*/SUBLEVEL = 186/' Makefile
-          sed -i 's/^EXTRAVERSION = .*/EXTRAVERSION =/' Makefile
+          # Makefile is left at the true version: changing SUBLEVEL breaks the
+          # wireguard compat layer and every other version-gated file.
           grep -nE '^(VERSION|PATCHLEVEL|SUBLEVEL|EXTRAVERSION) =' Makefile
           rm -rf .github/workflows
           echo "workflows stripped: the Actions token may not create workflow files on a new branch"
@@ -83,7 +81,7 @@ jobs:
           git config user.email "aboanas-dev@users.noreply.github.com"
           git add -A
           git commit -m "XneverXOS: base on slipzsix SR-Staging; crown three KSUN manager names; MSPERF in defconfig; reported release 4.14.186"
-          if git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:refs/heads/xneverxos-14186 > /tmp/push.log 2>&1; then
+          if git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:refs/heads/xneverxos-14186 --force > /tmp/push.log 2>&1; then
             echo "pushed ok"
           else
             {
