@@ -70,7 +70,8 @@ jobs:
           sed -i 's/^SUBLEVEL = .*/SUBLEVEL = 186/' Makefile
           sed -i 's/^EXTRAVERSION = .*/EXTRAVERSION =/' Makefile
           grep -nE '^(VERSION|PATCHLEVEL|SUBLEVEL|EXTRAVERSION) =' Makefile
-          echo "workflow file is added separately: the Actions token may not push workflow files"
+          rm -rf .github/workflows
+          echo "workflows stripped: the Actions token may not create workflow files on a new branch"
 
       - name: Push the new branch
         run: |
