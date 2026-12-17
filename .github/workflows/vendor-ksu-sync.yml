@@ -75,7 +75,7 @@ jobs:
           W=.github/workflows/build-msperf-kver.yml
           sed -i 's/5\.10\.198-XneverXOS/4.14.186-XneverXOS/g' "$W"
           sed -i 's/reported release 5\.10\.198/reported release 4.14.186/g' "$W"
-          sed -i 's#Linux/arm64 5\.10\.198 Kernel Configuration#Linux/arm64 4.14.186 Kernel Configuration#g' "$W"
+          sed -i 's#5\.10\.198 Kernel Configuration#4.14.186 Kernel Configuration#g' "$W"
           sed -i 's#MSPERF-KVER-${STAMP}#MSPERF-KSU32774-${STAMP}#g' "$W"
           grep -n '4\.14\.186' "$W"
           if grep -n '5\.10\.198' "$W"; then echo "OLD SPOOF LEFT BEHIND"; exit 1; fi
