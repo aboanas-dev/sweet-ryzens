@@ -70,9 +70,7 @@ jobs:
           sed -i 's/^SUBLEVEL = .*/SUBLEVEL = 186/' Makefile
           sed -i 's/^EXTRAVERSION = .*/EXTRAVERSION =/' Makefile
           grep -nE '^(VERSION|PATCHLEVEL|SUBLEVEL|EXTRAVERSION) =' Makefile
-          mkdir -p .github/workflows
-          cp ../old/.github/workflows/build-msperf-kver.yml .github/workflows/
-          ls .github/workflows/
+          echo "workflow file is added separately: the Actions token may not push workflow files"
 
       - name: Push the new branch
         run: |
