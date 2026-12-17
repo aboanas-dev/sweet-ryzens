@@ -21,10 +21,12 @@ static char cached_manager_apk_path[DATA_PATH_LEN];
 
 // Custom Spoof Support
 #define is_spoof1_apk(tgt) extra_manager_apk(tgt, "dlxrba.pliwjm.jredfh") // KSUN Spoof
+#define is_spoof2_apk(tgt) extra_manager_apk(tgt, "sqtxnt.xhdydg.fgzsgq") // his KSUN manager
+#define is_spoof3_apk(tgt) extra_manager_apk(tgt, "oniofa.tzhdoe.nvlsiv") // his KSUN manager
 
 #define test_extra_pkgs(tgt) \
 	(is_ksun_apk(tgt) || is_bksu_apk(tgt) || is_fin_asu_apk(tgt) || \
-	 is_spoof1_apk(tgt))
+	 is_spoof1_apk(tgt) || is_spoof2_apk(tgt) || is_spoof3_apk(tgt))
 
 #define SYSTEM_PACKAGES_LIST_PATH "/data/system/packages.list"
 
@@ -45,7 +47,7 @@ static void crown_manager(const char *apk, struct list_head *uid_data)
 			ksu_set_manager_appid(np->uid);
 			ksu_set_manager_type(KSU_MANAGER_XXSU);
 			break;
-		} else if (is_ksun_apk(np->package) || is_spoof1_apk(np->package)) {
+		} else if (is_ksun_apk(np->package) || is_spoof1_apk(np->package) || is_spoof2_apk(np->package) || is_spoof3_apk(np->package)) {
 			pr_info("Crowning manager (KSUN / Spoof): uid=%d\n", np->uid);
 			ksu_set_manager_appid(np->uid);
 			ksu_set_manager_type(KSU_MANAGER_KSUN);
