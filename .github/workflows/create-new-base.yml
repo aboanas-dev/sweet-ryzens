@@ -1,0 +1,85 @@
+name: create-new-base
+
+# One-off: create branch xneverxos-14186 in this fork from slipzsix's own
+# SR-Staging branch (where the 32774 driver and its susfs ship together), then
+# apply our three deltas on top. SR-Release is left untouched.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  make-branch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout old branch for the build workflow
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          path: old
+
+      - name: Clone upstream SR-Staging
+        run: |
+          set -e
+          git clone --depth 1 -b SR-Staging https://github.com/slipzsix/sweet-ryzens.git new
+          cd new
+          git checkout -b xneverxos-14186
+          git log --oneline -1
+
+      - name: Apply our three deltas
+        run: |
+          set -e
+          cd new
+          python3 - <<'PY'
+          import io, sys
+          p = "drivers/kernelsu/manager/throne_tracker.c"
+          s = io.open(p, encoding="utf-8").read()
+          extra = [("is_spoof2_apk", "sqtxnt.xhdydg.fgzsgq"),
+                   ("is_spoof3_apk", "oniofa.tzhdoe.nvlsiv")]
+          anchor = '#define is_spoof1_apk(tgt) extra_manager_apk(tgt, "dlxrba.pliwjm.jredfh") // KSUN Spoof'
+          if anchor not in s:
+              sys.exit("MISSING is_spoof1_apk anchor")
+          add = ""
+          for name, pkg in extra:
+              if pkg not in s:
+                  add += '\n#define %s(tgt) extra_manager_apk(tgt, "%s") // his KSUN manager' % (name, pkg)
+          if add:
+              s = s.replace(anchor, anchor + add, 1)
+          m1 = "\t is_spoof1_apk(tgt))"
+          if m1 not in s:
+              sys.exit("MISSING test_extra_pkgs tail")
+          s = s.replace(m1, "\t is_spoof1_apk(tgt) || is_spoof2_apk(tgt) || is_spoof3_apk(tgt))", 1)
+          m2 = "} else if (is_ksun_apk(np->package) || is_spoof1_apk(np->package)) {"
+          if m2 not in s:
+              sys.exit("MISSING KSUN crown branch")
+          s = s.replace(m2, "} else if (is_ksun_apk(np->package) || is_spoof1_apk(np->package) || is_spoof2_apk(np->package) || is_spoof3_apk(np->package)) {", 1)
+          io.open(p, "w", encoding="utf-8").write(s)
+          print("crowned three names")
+          PY
+          grep -n 'is_spoof' drivers/kernelsu/manager/throne_tracker.c
+          grep -E 'KSU_VERSION :=|KSU_VERSION_TAG :=' drivers/kernelsu/Makefile
+          D=arch/arm64/configs/vendor/sweet_defconfig
+          sed -i 's/^CONFIG_MSM_PERFORMANCE=y$/# CONFIG_MSM_PERFORMANCE is not set/' "$D"
+          grep -n 'MSM_PERFORMANCE' "$D"
+          grep -q '^# CONFIG_MSM_PERFORMANCE is not set$' "$D"
+          sed -i 's/^VERSION = .*/VERSION = 4/' Makefile
+          sed -i 's/^PATCHLEVEL = .*/PATCHLEVEL = 14/' Makefile
+          sed -i 's/^SUBLEVEL = .*/SUBLEVEL = 186/' Makefile
+          sed -i 's/^EXTRAVERSION = .*/EXTRAVERSION =/' Makefile
+          grep -nE '^(VERSION|PATCHLEVEL|SUBLEVEL|EXTRAVERSION) =' Makefile
+          mkdir -p .github/workflows
+          cp ../old/.github/workflows/build-msperf-kver.yml .github/workflows/
+          ls .github/workflows/
+
+      - name: Push the new branch
+        run: |
+          set -e
+          cd new
+          git config user.name "XneverXOS new base"
+          git config user.email "aboanas-dev@users.noreply.github.com"
+          git add -A
+          git commit -m "XneverXOS: base on slipzsix SR-Staging; crown three KSUN manager names; MSPERF in defconfig; reported release 4.14.186"
+          git push origin xneverxos-14186
