@@ -174,7 +174,7 @@ jobs:
           retention-days: 30
 
   battery:
-    name: msperf-kver (battery build, frequency control off, reported release 5.10.198)
+    name: msperf-kver (battery build, frequency control off, reported release 4.14.186)
     if: inputs.target != 'stock'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -296,37 +296,17 @@ jobs:
           sed -i 's/^CONFIG_MSM_PERFORMANCE=y/# CONFIG_MSM_PERFORMANCE is not set/' $D
           grep -q '^# CONFIG_MSM_PERFORMANCE is not set' $D || { echo "MSM_PERFORMANCE disable did not apply"; exit 1; }
           grep -n 'MSM_PERFORMANCE' $D
-          # Reported kernel release spoof: userspace strings only.
-          # init/version.c feeds the utsname release (uname, /proc/version, /proc/sys/kernel/osrelease)
-          # and the dmesg banner. UTS_RELEASE in generated/utsrelease.h is NOT touched, so
-          # LINUX_VERSION_CODE and the module vermagic stay exactly as they were.
-          python3 - <<'PYEOF'
-          import io, re, sys
-          SPOOF = "5.10.198-XneverXOS"
-          p = "init/version.c"
-          s = io.open(p, encoding="utf-8").read()
-          if SPOOF in s:
-              print("already spoofed")
-          else:
-              s2 = re.sub(r'\.release(\s*)=\s*UTS_RELEASE,', lambda m: '.release%s= "%s",' % (m.group(1), SPOOF), s, count=1)
-              if s2 == s:
-                  sys.exit("MISSING utsname release line in init/version.c")
-              s3 = s2.replace('"Linux version " UTS_RELEASE " ("', '"Linux version " "%s" " ("' % SPOOF, 1)
-              if s3 == s2:
-                  sys.exit("MISSING linux_banner release in init/version.c")
-              io.open(p, "w", encoding="utf-8").write(s3)
-              print("spoofed utsname release and linux_banner")
-          PYEOF
-          grep -n '5.10.198-XneverXOS' init/version.c || { echo "spoof did not land"; exit 1; }
-          grep -q '^SUBLEVEL = 357' Makefile || { echo "Makefile version moved, refusing"; exit 1; }
+          # Reported release comes from the Makefile itself now (VERSION 4 / PATCHLEVEL 14 / SUBLEVEL 186),
+          # so uname, /proc/version and the dmesg banner all read 4.14.186-XneverXOS without a patch here.
+          grep -q '^SUBLEVEL = 186' Makefile || { echo "Makefile version moved, refusing"; exit 1; }
           grep -q '^PATCHLEVEL = 14' Makefile || { echo "Makefile version moved, refusing"; exit 1; }
           grep -n '^VERSION = \|^PATCHLEVEL = \|^SUBLEVEL = \|^EXTRAVERSION = ' Makefile
           # /proc/config.gz: with CONFIG_MACH_XIAOMI_SWEET=y, kernel/Makefile embeds
           # arch/arm64/configs/stock_defconfig verbatim, so that file's heading is what a
           # program reads there. Only its comment line changes; no config value is touched.
           SF=arch/arm64/configs/stock_defconfig
-          sed -i 's/^# Linux\/arm64 .* Kernel Configuration$/# Linux\/arm64 5.10.198 Kernel Configuration/' $SF
-          grep -q '^# Linux/arm64 5.10.198 Kernel Configuration$' $SF || { echo "config.gz header did not apply"; exit 1; }
+          sed -i 's/^# Linux\/arm64 .* Kernel Configuration$/# Linux\/arm64 4.14.186 Kernel Configuration/' $SF
+          grep -q '^# Linux/arm64 4.14.186 Kernel Configuration$' $SF || { echo "config.gz header did not apply"; exit 1; }
           git diff --numstat $SF
           head -4 $SF
           grep -n 'CONFIG_KSU_NOPRINTK' $D
@@ -350,6 +330,21 @@ jobs:
           ls -l out/arch/arm64/boot/Image.gz out/arch/arm64/boot/dtb.img out/arch/arm64/boot/dtbo.img
           cp out/.config out/sweet_defconfig.txt
 
+      - name: Verify what the image reports
+        run: |
+          set -e
+          echo "--- utsrelease.h (drives uname, /proc/version, Settings):"
+          cat out/include/generated/utsrelease.h
+          echo "--- banner actually baked into the image:"
+          grep -a -o -m1 'Linux version [0-9][^ ]*' out/vmlinux || echo "(banner not found)"
+          echo "--- LINUX_VERSION_CODE:"
+          grep -a -m1 'define LINUX_VERSION_CODE' out/include/generated/uapi/linux/version.h || true
+          echo "--- config in the built kernel:"
+          grep -E '^CONFIG_(KSU|KSU_SUSFS|MSM_PERFORMANCE|LOCALVERSION|MODULES)' out/.config
+          echo "--- symbols in the image:"
+          echo -n "ksu_ symbols: "; grep -c 'ksu_' out/System.map || true
+          echo -n "susfs symbols: "; grep -c 'susfs' out/System.map || true
+
       - name: Package AnyKernel3 zip
         run: |
           set -e
@@ -363,7 +358,7 @@ jobs:
           sed -i 's/^kernel\.string=.*/kernel.string=XneverXOS - kernel by Abo Youssef/' anykernel.sh
           cat banner
           grep -n '^kernel\.string' anykernel.sh
-          zip -r "XneverXOS-${{ inputs.variant }}-MSPERF-KVER-${STAMP}.zip" *
+          zip -r "XneverXOS-${{ inputs.variant }}-MSPERF-KSU32774-${STAMP}.zip" *
 
       - name: Upload kernel
         uses: actions/upload-artifact@v4
