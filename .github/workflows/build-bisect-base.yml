@@ -1,0 +1,130 @@
+name: build-bisect-base
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  base:
+    name: bisect 1 - developer config, crowns only
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet
+          sudo rm -rf /usr/local/lib/android
+          sudo rm -rf /opt/ghc
+          sudo rm -rf /opt/hostedtoolcache/CodeQL
+          sudo rm -rf /usr/local/share/boost
+          sudo rm -rf /usr/share/swift
+          sudo rm -rf /usr/local/.ghcup
+          sudo apt-get clean
+          df -h /
+
+      - name: Install dependencies
+        run: |
+          sudo apt update -y
+          sudo apt install -y bc cpio flex bison git python-is-python3 tar aria2 perl wget curl lz4 libssl-dev libxml2
+
+      - name: Clone toolchains
+        run: |
+          set -e
+          mkdir -p clang
+          cd clang
+          curl -L --fail --retry 3 -o clang.tar.zst https://github.com/Neutron-Toolchains/clang-build-catalogue/releases/download/10032024/neutron-clang-10032024.tar.zst
+          tar --use-compress-program=unzstd -xvf clang.tar.zst
+          cd ..
+          git clone https://github.com/greenforce-project/gcc-arm64 -b main --depth=1 gcc64
+          git clone https://github.com/greenforce-project/gcc-arm -b main --depth=1 gcc32
+          echo "CLANG_PATH=$(pwd)/clang" >> $GITHUB_ENV
+          echo "GCC64_PATH=$(pwd)/gcc64" >> $GITHUB_ENV
+          echo "GCC32_PATH=$(pwd)/gcc32" >> $GITHUB_ENV
+
+      - name: Developer config restored, nothing else touched
+        run: |
+          set -e
+          D=arch/arm64/configs/vendor/sweet_defconfig
+          sed -i 's/^# CONFIG_MSM_PERFORMANCE is not set/CONFIG_MSM_PERFORMANCE=y/' $D
+          grep -n 'MSM_PERFORMANCE' $D
+          grep -n '^CONFIG_LOCALVERSION' $D
+          echo "--- crowned names in the tree:"
+          grep -n 'dlxrba.pliwjm.jredfh\|sqtxnt.xhdydg.fgzsgq\|oniofa.tzhdoe.nvlsiv' drivers/kernelsu/manager/throne_tracker.c
+          grep -E 'KSU_VERSION :=|KSU_KSUN_OFFSET' drivers/kernelsu/Makefile
+          git status --short
+
+      - name: Build kernel
+        timeout-minutes: 60
+        run: |
+          set -e
+          export ARCH=arm64
+          export PATH="$CLANG_PATH/bin:$GCC64_PATH/bin:$GCC32_PATH/bin:$PATH"
+          export KBUILD_BUILD_USER=slipz
+          export KBUILD_BUILD_HOST=SIX
+          export KBUILD_COMPILER_STRING="$CLANG_PATH/bin/clang"
+          make O=out vendor/sweet_defconfig
+          set -o pipefail
+          make -j$(nproc --all) O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 \
+            CC=clang \
+            CLANG_TRIPLE=aarch64-linux-gnu- \
+            CROSS_COMPILE=$GCC64_PATH/bin/aarch64-elf- \
+            CROSS_COMPILE_ARM32=$GCC32_PATH/bin/arm-eabi- 2>&1 | tee /tmp/build.log | tail -n 40
+          ls -l out/arch/arm64/boot/Image.gz out/arch/arm64/boot/dtb.img out/arch/arm64/boot/dtbo.img
+          cp out/.config out/sweet_defconfig.txt
+
+      - name: Report the failure where it can be read
+        if: failure()
+        run: |
+          {
+            echo "### Build failed"
+            echo '```'
+            if [ -f /tmp/build.log ]; then
+              grep -n -i -E "error:|Error [0-9]|fatal|undefined reference|No rule to make" /tmp/build.log | head -30 || true
+              echo "-- last 25 lines"
+              tail -n 25 /tmp/build.log || true
+            fi
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Verify what the image reports
+        run: |
+          set -e
+          echo "--- utsrelease.h:"
+          cat out/include/generated/utsrelease.h
+          echo "--- banner:"
+          grep -a -o -m1 'Linux version [0-9][^ ]*' out/vmlinux || echo "(not found)"
+          echo "--- config:"
+          grep -E '^CONFIG_(KSU|LOCALVERSION)' out/.config
+          grep -n 'MSM_PERFORMANCE' out/.config
+          echo -n "ksu_ symbols: "; grep -c 'ksu_' out/System.map || true
+          echo -n "susfs symbols: "; grep -c 'susfs' out/System.map || true
+
+      - name: Package AnyKernel3 zip
+        run: |
+          set -e
+          STAMP=$(date +%d%m%Y-%H%M)
+          git clone --depth=1 https://github.com/slipzryzens/anykernel3 -b main AnyKernel3
+          cp out/arch/arm64/boot/Image.gz AnyKernel3/Image.gz
+          cp out/arch/arm64/boot/dtbo.img AnyKernel3/dtbo.img
+          cp out/arch/arm64/boot/dtb.img AnyKernel3/dtb.img
+          cd AnyKernel3
+          printf 'XneverXOS\nkernel by Abo Youssef\n' > banner
+          sed -i 's/^kernel\.string=.*/kernel.string=XneverXOS - kernel by Abo Youssef/' anykernel.sh
+          zip -r "XneverXOS-MIUI-BISECT1-BASECFG-${STAMP}.zip" *
+
+      - name: Upload kernel
+        uses: actions/upload-artifact@v4
+        with:
+          name: XneverXOS-bisect1-MIUI
+          path: |
+            AnyKernel3/*.zip
+            out/sweet_defconfig.txt
+          retention-days: 30
