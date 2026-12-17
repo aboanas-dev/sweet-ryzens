@@ -12,14 +12,14 @@ MDIR := $(realpath $(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
 $(info -- KDIR: $(KDIR))
 $(info -- MDIR: $(MDIR))
 
-# compliant to last upstream kernel change as of 2a60b28
-KSU_VERSION := 32735
-KSU_VERSION_TAG := v3.3.1
+# compliant to last upstream kernel change as of 6f02d30
+KSU_VERSION := 32774
+KSU_VERSION_TAG := v3.3.2
 KSU_VERSION_FULL := $(KSU_VERSION_TAG)-$(KSU_VERSION)
 
-KSU_KSUN_OFFSET := 911
-KSU_BKSU_OFFSET := 2547
-KSU_FINASU_OFFSET := 489
+KSU_KSUN_OFFSET := 992
+KSU_BKSU_OFFSET := 2535
+KSU_FINASU_OFFSET := 656
 
 # KernelSU-Next (rifsxd/KernelSU-Next v3.4.2)
 KSU_KSUN_VERSION := $(shell echo $$(($(KSU_VERSION) + $(KSU_KSUN_OFFSET))))
@@ -31,9 +31,9 @@ KSU_BKSU_VERSION := $(shell echo $$(($(KSU_VERSION) + $(KSU_BKSU_OFFSET))))
 KSU_BKSU_TAG := v4.2.0
 KSU_BKSU_VERSION_FULL := $(KSU_BKSU_TAG)-$(KSU_BKSU_VERSION)@BakaSU
 
-# FinaSU (LyraVoid/FinaSU v1.7.0)
+# FinaSU (LyraVoid/FinaSU v2.0.5)
 KSU_FINASU_VERSION := $(shell echo $$(($(KSU_VERSION) + $(KSU_FINASU_OFFSET))))
-KSU_FINASU_TAG := v1.7.0
+KSU_FINASU_TAG := v2.0.5
 KSU_FINASU_VERSION_FULL := $(KSU_FINASU_TAG)-$(KSU_FINASU_VERSION)
 
 CFLAGS_ksu.o += -DKSU_VERSION=$(KSU_VERSION) \
@@ -63,9 +63,9 @@ $(info -- FinaSU version: $(KSU_FINASU_VERSION))
 ifeq ($(CONFIG_KSU_KPROBES_KSUD),y)
 KSU_HOOK_TYPE := Kprobes
 else ifeq ($(CONFIG_KSU_TAMPER_SYSCALL_TABLE),y)
-KSU_HOOK_TYPE := Net.Reaper
+KSU_HOOK_TYPE := Tracepoint
 else ifeq ($(CONFIG_KSU_HACK_ARM64_BRANCH_LINK),y)
-KSU_HOOK_TYPE := Net.Reaper
+KSU_HOOK_TYPE := Tracepoint
 else
 KSU_HOOK_TYPE := Manual
 endif
@@ -141,6 +141,7 @@ CFLAGS_ksu.o += $(call cc-option, -Wno-incompatible-pointer-types-discards-quali
 CFLAGS_ksu.o += $(call cc-option, -Wno-discarded-qualifiers)
 CFLAGS_ksu.o += $(call cc-option, -Wno-deprecated-octal-literals)
 CFLAGS_ksu.o += $(call cc-option, -Wno-constant-logical-operand)
+CFLAGS_ksu.o += $(call cc-option, -Wno-alloca)
 
 # dont be too strict
 CFLAGS_REMOVE_ksu.o += -Werror
