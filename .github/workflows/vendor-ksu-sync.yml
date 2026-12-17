@@ -1,0 +1,91 @@
+name: vendor-ksu-32774
+
+# One-off: vendor the KernelSU driver from upstream sweet-ryzens SR-Staging into
+# this tree, crown his spoofed KSUN manager package, put MSPERF (MSM_PERFORMANCE
+# off) into the defconfig, and move the reported kernel release to 4.14.186.
+# Delete this workflow once the commit is on the branch.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  vendor:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Pull driver from upstream SR-Staging
+        run: |
+          set -e
+          git clone --depth 1 --filter=blob:none --sparse -b SR-Staging \
+            https://github.com/slipzsix/sweet-ryzens.git /tmp/up
+          cd /tmp/up && git sparse-checkout set drivers/kernelsu
+          cd "$GITHUB_WORKSPACE"
+          rm -rf drivers/kernelsu
+          cp -a /tmp/up/drivers/kernelsu drivers/kernelsu
+          echo "--- vendored driver version:"
+          grep -E 'KSU_VERSION :=|KSU_VERSION_TAG :=|OFFSET :=' drivers/kernelsu/Makefile
+          test -f drivers/kernelsu/manager/throne_tracker.c
+
+      - name: Crown his spoofed manager package
+        run: |
+          set -e
+          python3 - <<'PY'
+          import io, sys
+          p = "drivers/kernelsu/manager/throne_tracker.c"
+          s = io.open(p, encoding="utf-8").read()
+          pkg = "sqtxnt.xhdydg.fgzsgq"
+          if pkg in s:
+              print("already crowned")
+              sys.exit(0)
+          anchor = '#define is_spoof1_apk(tgt) extra_manager_apk(tgt, "dlxrba.pliwjm.jredfh") // KSUN Spoof'
+          if anchor not in s:
+              sys.exit("MISSING is_spoof1_apk anchor")
+          s = s.replace(anchor, anchor + '\n#define is_spoof2_apk(tgt) extra_manager_apk(tgt, "' + pkg + '") // his KSUN manager', 1)
+          m1 = "\t is_spoof1_apk(tgt))"
+          if m1 not in s:
+              sys.exit("MISSING test_extra_pkgs tail")
+          s = s.replace(m1, "\t is_spoof1_apk(tgt) || is_spoof2_apk(tgt))", 1)
+          m2 = "} else if (is_ksun_apk(np->package) || is_spoof1_apk(np->package)) {"
+          if m2 not in s:
+              sys.exit("MISSING KSUN crown branch")
+          s = s.replace(m2, "} else if (is_ksun_apk(np->package) || is_spoof1_apk(np->package) || is_spoof2_apk(np->package)) {", 1)
+          io.open(p, "w", encoding="utf-8").write(s)
+          print("crowned " + pkg)
+          PY
+          grep -n 'sqtxnt\|is_spoof2_apk' drivers/kernelsu/manager/throne_tracker.c
+
+      - name: MSPERF in the defconfig
+        run: |
+          set -e
+          D=arch/arm64/configs/vendor/sweet_defconfig
+          sed -i 's/^CONFIG_MSM_PERFORMANCE=y$/# CONFIG_MSM_PERFORMANCE is not set/' "$D"
+          grep -n 'MSM_PERFORMANCE' "$D"
+          grep -q '^# CONFIG_MSM_PERFORMANCE is not set$' "$D"
+
+      - name: Reported release 4.14.186 in the build workflow
+        run: |
+          set -e
+          W=.github/workflows/build-msperf-kver.yml
+          sed -i 's/5\.10\.198-XneverXOS/4.14.186-XneverXOS/g' "$W"
+          sed -i 's/reported release 5\.10\.198/reported release 4.14.186/g' "$W"
+          sed -i 's#Linux/arm64 5\.10\.198 Kernel Configuration#Linux/arm64 4.14.186 Kernel Configuration#g' "$W"
+          sed -i 's#MSPERF-KVER-${STAMP}#MSPERF-KSU32774-${STAMP}#g' "$W"
+          grep -n '4\.14\.186' "$W"
+          if grep -n '5\.10\.198' "$W"; then echo "OLD SPOOF LEFT BEHIND"; exit 1; fi
+
+      - name: Commit and push
+        run: |
+          set -e
+          git config user.name "XneverXOS vendor sync"
+          git config user.email "aboanas-dev@users.noreply.github.com"
+          git add -A
+          git diff --cached --stat
+          git commit -m "kernelsu: vendor driver v3.3.2-32774 from upstream SR-Staging, crown his manager; MSPERF in defconfig; reported release 4.14.186"
+          git push
